@@ -1,0 +1,79 @@
+﻿# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+gradle-error.txt
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# External tools and SDKs
+.tools/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Android build files
+**/build/
+**/.gradle/
+local.properties
+*.jks
+*.keystore
+
+# Rust build files
+src-tauri/target/
+src-tauri/target_test/
+**/target/
+
+# Generated binaries & native libraries
+*.apk
+!apk/*.apk
+*.aab
+*.exe
+!release/*.exe
+release/*Setup*.exe
+*.msi
+release/*.msix
+release/*.appx
+*.dll
+*.so
+*.dylib
+
+# Certificates, keys and signing credentials
+*.pfx
+*.p12
+*.cer
+*.crt
+*.key
+signing-credentials.json
+.signing/
+
+# Release builds
+dist-release-v0.1.0/
+
+# Temporary files
+*.tmp
+*.bak
+
+# Keep bundled resources for Tauri build
+!src-tauri/resources/
+!src-tauri/resources/**
