@@ -45,6 +45,7 @@ import {
   type InteractionSettings,
 } from "./utils/clickEngine";
 import { type VideoRect } from "./utils/coordinates";
+import { JoystickController } from "./utils/joystickController";
 import {
   HudOverlayView,
   HudEditorPanel,
@@ -1774,132 +1775,6 @@ export function GamingPage({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [gamingFullscreen, fullscreenPanelOpen]);
 
-  // Use Mode: Keyboard shortcut dispatcher for mapped interactions
-  useEffect(() => {
-    if (editMode) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const activeEl = document.activeElement;
-      if (
-        activeEl instanceof HTMLInputElement ||
-        activeEl instanceof HTMLTextAreaElement ||
-        (activeEl instanceof HTMLElement && activeEl.isContentEditable)
-      ) {
-        return;
-      }
-
-      const keyUpper = e.key.toUpperCase();
-      const normKey =
-        e.code === "Space" ? "SPACE" :
-        e.code === "Tab" ? "TAB" :
-        e.code === "Escape" ? "ESC" :
-        e.code === "Enter" ? "ENTER" :
-        e.code === "Backspace" ? "BACKSPACE" :
-        e.code.startsWith("Shift") ? "SHIFT" :
-        keyUpper;
-
-      // Find matching mappings
-      const matched = mappings.filter((m) => {
-        const mKey = m.key.toUpperCase();
-        if (mKey === normKey || mKey === keyUpper) return true;
-        if (m.kind === "dpad") {
-          const up = String(m.settings?.upKey ?? "W").toUpperCase();
-          const down = String(m.settings?.downKey ?? "S").toUpperCase();
-          const left = String(m.settings?.leftKey ?? "A").toUpperCase();
-          const right = String(m.settings?.rightKey ?? "D").toUpperCase();
-          return [up, down, left, right].includes(normKey);
-        }
-        return false;
-      });
-
-      if (matched.length > 0) {
-        e.preventDefault();
-        setPressedKeys((prev) => (prev.includes(normKey) ? prev : [...prev, normKey]));
-
-        matched.forEach((m) => {
-          const xNorm = m.x / 100;
-          const yNorm = m.y / 100;
-
-          if (m.kind === "tap" || m.kind === "customKey") {
-            const actLower = m.action.toLowerCase();
-            if (actLower.includes("back")) {
-              invoke("send_input_key", { keyCode: 4 }).catch(() => {});
-            } else if (actLower.includes("home")) {
-              invoke("send_input_key", { keyCode: 3 }).catch(() => {});
-            } else if (actLower.includes("recent") || actLower.includes("app switch")) {
-              invoke("send_input_key", { keyCode: 187 }).catch(() => {});
-            } else {
-              invoke("send_input_tap", { x: xNorm, y: yNorm }).catch(() => {});
-            }
-          } else if (m.kind === "longPress") {
-            const duration = Number(m.settings?.duration) || 600;
-            invoke("send_input_long_press", { x: xNorm, y: yNorm, duration }).catch(() => {});
-          } else if (m.kind === "repeat") {
-            const count = Number(m.settings?.count) || 3;
-            const interval = Number(m.settings?.interval) || 100;
-            for (let i = 0; i < count; i++) {
-              setTimeout(() => {
-                invoke("send_input_tap", { x: xNorm, y: yNorm }).catch(() => {});
-              }, i * interval);
-            }
-          } else if (m.kind === "scroll" || m.kind === "swipe") {
-            const dir = String(m.settings?.direction ?? "Up");
-            const rad = (Number(m.settings?.radius) || 50) / 100;
-            const x1 = xNorm;
-            const y1 = yNorm;
-            let x2 = xNorm;
-            let y2 = yNorm;
-            if (dir === "Up") y2 = Math.max(0.05, y1 - rad);
-            else if (dir === "Down") y2 = Math.min(0.95, y1 + rad);
-            else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
-            else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
-            invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
-          } else if (m.kind === "dpad") {
-            const up = String(m.settings?.upKey ?? "W").toUpperCase();
-            const down = String(m.settings?.downKey ?? "S").toUpperCase();
-            const left = String(m.settings?.leftKey ?? "A").toUpperCase();
-            const right = String(m.settings?.rightKey ?? "D").toUpperCase();
-            const step = 0.08;
-            let x2 = xNorm;
-            let y2 = yNorm;
-            if (normKey === up) y2 = Math.max(0.05, yNorm - step);
-            else if (normKey === down) y2 = Math.min(0.95, yNorm + step);
-            else if (normKey === left) x2 = Math.max(0.05, xNorm - step);
-            else if (normKey === right) x2 = Math.min(0.95, xNorm + step);
-            invoke("send_input_swipe", { startX: xNorm, startY: yNorm, endX: x2, endY: y2, duration: 100 }).catch(() => {});
-          }
-        });
-      }
-    };
-
-    const handleKeyUp = (e: KeyboardEvent) => {
-      const keyUpper = e.key.toUpperCase();
-      const normKey =
-        e.code === "Space" ? "SPACE" :
-        e.code === "Tab" ? "TAB" :
-        e.code === "Escape" ? "ESC" :
-        e.code === "Enter" ? "ENTER" :
-        e.code === "Backspace" ? "BACKSPACE" :
-        e.code.startsWith("Shift") ? "SHIFT" :
-        keyUpper;
-
-      setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
-    };
-
-    const handleClear = () => setPressedKeys([]);
-
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
-    window.addEventListener("blur", handleClear);
-    document.addEventListener("visibilitychange", handleClear);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
-      window.removeEventListener("blur", handleClear);
-      document.removeEventListener("visibilitychange", handleClear);
-    };
-  }, [editMode, mappings]);
-
   // Stage pointer handler - strictly direct left-click single tap in Use Mode
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
     if (editMode) return;
@@ -3518,7 +3393,29 @@ function App() {
   useEffect(() => {
     if (editMode || activeTab === "home") return;
 
+    const movementControllers = new Map<number, JoystickController>();
+    const movementGeometry = (m: KeyMapping) => ({
+      x: Math.max(0, Math.min(1, m.x / 100)),
+      y: Math.max(0, Math.min(1, m.y / 100)),
+      radius: Math.max(0.04, Math.min(0.18, (Number(m.settings?.radius) || 72) / 1000)),
+    });
+    const directionForKey = (m: KeyMapping, key: string): string | null => {
+      const up = String(m.settings?.upKey ?? "W").toUpperCase();
+      const down = String(m.settings?.downKey ?? "S").toUpperCase();
+      const left = String(m.settings?.leftKey ?? "A").toUpperCase();
+      const right = String(m.settings?.rightKey ?? "D").toUpperCase();
+      if (key === up) return "W";
+      if (key === down) return "S";
+      if (key === left) return "A";
+      if (key === right) return "D";
+      return null;
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) {
+        e.preventDefault();
+        return;
+      }
       const activeEl = document.activeElement;
       if (
         activeEl instanceof HTMLInputElement ||
@@ -3541,7 +3438,7 @@ function App() {
       const matched = mappings.filter((m) => {
         const mKey = m.key.toUpperCase();
         if (mKey === normKey || mKey === keyUpper) return true;
-        if (m.kind === "dpad") {
+        if (m.kind === "dpad" || m.kind === "joystick") {
           const up = String(m.settings?.upKey ?? "W").toUpperCase();
           const down = String(m.settings?.downKey ?? "S").toUpperCase();
           const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -3593,19 +3490,16 @@ function App() {
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
             invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
-          } else if (m.kind === "dpad") {
-            const up = String(m.settings?.upKey ?? "W").toUpperCase();
-            const down = String(m.settings?.downKey ?? "S").toUpperCase();
-            const left = String(m.settings?.leftKey ?? "A").toUpperCase();
-            const right = String(m.settings?.rightKey ?? "D").toUpperCase();
-            const step = 0.08;
-            let x2 = xNorm;
-            let y2 = yNorm;
-            if (normKey === up) y2 = Math.max(0.05, yNorm - step);
-            else if (normKey === down) y2 = Math.min(0.95, yNorm + step);
-            else if (normKey === left) x2 = Math.max(0.05, xNorm - step);
-            else if (normKey === right) x2 = Math.min(0.95, xNorm + step);
-            invoke("send_input_swipe", { startX: xNorm, startY: yNorm, endX: x2, endY: y2, duration: 100 }).catch(() => {});
+          } else if (m.kind === "dpad" || m.kind === "joystick") {
+            const direction = directionForKey(m, normKey);
+            if (direction) {
+              let controller = movementControllers.get(m.id);
+              if (!controller) {
+                controller = new JoystickController();
+                movementControllers.set(m.id, controller);
+              }
+              controller.handleKeyDown(direction, movementGeometry(m));
+            }
           }
         });
       }
@@ -3623,9 +3517,19 @@ function App() {
         keyUpper;
 
       setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
+      mappings.forEach((m) => {
+        if (m.kind !== "dpad" && m.kind !== "joystick") return;
+        const direction = directionForKey(m, normKey);
+        const controller = movementControllers.get(m.id);
+        if (direction && controller) controller.handleKeyUp(direction, movementGeometry(m));
+      });
     };
 
-    const handleClear = () => setPressedKeys([]);
+    const handleClear = () => {
+      movementControllers.forEach((controller) => controller.releaseAll());
+      movementControllers.clear();
+      setPressedKeys([]);
+    };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
@@ -3636,6 +3540,8 @@ function App() {
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleClear);
       document.removeEventListener("visibilitychange", handleClear);
+      movementControllers.forEach((controller) => controller.destroy());
+      movementControllers.clear();
     };
   }, [editMode, activeTab, mappings]);
 
