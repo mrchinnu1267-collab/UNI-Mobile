@@ -603,6 +603,7 @@ export function LiveMirrorCanvas({
         hasMovedRef.current = true;
       }
     }
+    onPointerMove?.(coords, isMouseDownRef.current);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -629,8 +630,9 @@ export function LiveMirrorCanvas({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    // Mouse wheel generates no Android input
     e.preventDefault();
+    const coords = calculateNormalizedCoords(e as unknown as React.MouseEvent<HTMLDivElement>);
+    if (coords) onWheelScroll?.(e.deltaX, e.deltaY, coords);
   };
 
   return (
