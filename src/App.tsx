@@ -1536,11 +1536,10 @@ export function MirroringPage({
                 <LiveMirrorCanvas
                   isMirroring={mirroringActive}
                   scaleMode={scaleMode}
-                  onTap={(coords) => {
-                    invoke("send_input_tap", { x: coords.normX, y: coords.normY, duration: 50 }).catch((err) => {
-                      console.warn("Direct mirror click failed:", err);
-                    });
-                  }}
+                  onPointerDown={handlePhonePointerDown}
+                  onPointerMove={handlePhonePointerMove}
+                  onPointerUp={handlePhonePointerUp}
+                  onWheelScroll={handlePhoneWheel}
                 />
               </div>
             ) : (
