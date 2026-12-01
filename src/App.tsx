@@ -1775,26 +1775,35 @@ export function GamingPage({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [gamingFullscreen, fullscreenPanelOpen]);
 
-  // Stage pointer handler - strictly direct left-click single tap in Use Mode
+  // A short left click becomes a tap; a longer pointer movement becomes an Android drag.
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
-    if (editMode) return;
-    if (e.button !== 0) return;
+    const dragStart = stageDragStartRef.current;
+    stageDragStartRef.current = null;
+    if (editMode || e.button !== 0) return;
+    if (
+      relativeNav.getState() !== "OFF" ||
+      (typeof document !== "undefined" && document.pointerLockElement !== null) ||
+      performance.now() - relativeNav.getLastTransitionTime() < 400
+    ) return;
+
     const rect = e.currentTarget.getBoundingClientRect();
     const physicalW = streamDims.width > 0 ? streamDims.width : (liveOrientation === "landscape" ? 2400 : 1080);
     const physicalH = streamDims.height > 0 ? streamDims.height : (liveOrientation === "landscape" ? 1080 : 2400);
     const videoW = streamDims.width > 0 ? streamDims.width : (liveOrientation === "landscape" ? 1920 : 1080);
     const videoH = streamDims.height > 0 ? streamDims.height : (liveOrientation === "landscape" ? 1080 : 1920);
 
+    if (dragStart && dragStart.pointerId === e.pointerId &&
+        Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) >= 8) {
+      await clickEngine.handleLeftDrag(
+        dragStart.x, dragStart.y, e.clientX, e.clientY, rect,
+        videoW, videoH, physicalW, physicalH, liveOrientation === "landscape", 300
+      );
+      return;
+    }
+
     await clickEngine.handleLeftClick(
-      e.clientX,
-      e.clientY,
-      rect,
-      videoW,
-      videoH,
-      physicalW,
-      physicalH,
-      liveOrientation === "landscape",
-      e.button
+      e.clientX, e.clientY, rect, videoW, videoH, physicalW, physicalH,
+      liveOrientation === "landscape", e.button
     );
   };
 
@@ -2095,7 +2104,9 @@ export function GamingPage({
                 justifyContent: "center",
                 cursor: editMode ? "default" : settings.mouseInputEnabled ? "crosshair" : "default",
               }}
+              onPointerDown={handleStagePointerDown}
               onPointerUp={handleStagePointerUp}
+              onPointerCancel={handleStagePointerCancel}
               onContextMenu={(e) => e.preventDefault()}
             >
               <LiveMirrorCanvas
@@ -2267,7 +2278,9 @@ export function GamingPage({
               position: "relative",
               cursor: editMode ? "default" : settings.mouseInputEnabled ? "crosshair" : "default",
             }}
+            onPointerDown={handleStagePointerDown}
             onPointerUp={handleStagePointerUp}
+            onPointerCancel={handleStagePointerCancel}
             onContextMenu={(e) => e.preventDefault()}
           >
             <div className="phone-camera" />
@@ -3375,10 +3388,11 @@ function App() {
     );
   };
 
-  // Fullscreen Stage pointer down - strictly isolated:
-  // Mouse clicks NEVER activate, deactivate, or toggle Free Look (F1 only)
-  const handleFullscreenStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (editMode) return;
+  const stageDragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+
+  // Capture a left-button drag only while Free Look is fully OFF.
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (editMode || e.button !== 0) return;
     if (
       relativeNav.getState() !== "OFF" ||
       (typeof document !== "undefined" && document.pointerLockElement !== null) ||
@@ -3387,7 +3401,16 @@ function App() {
       e.preventDefault();
       return;
     }
+    stageDragStartRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
   };
+
+  const handleStagePointerCancel = () => {
+    stageDragStartRef.current = null;
+  };
+
+  // Keep the fullscreen-specific handler as an alias so the pointer-lock guard remains centralized.
+  const handleFullscreenStagePointerDown = handleStagePointerDown;
 
   // Keyboard shortcut listener for Use Mode
   useEffect(() => {
@@ -3916,7 +3939,9 @@ function App() {
                 style={{
                   cursor: editMode ? "default" : settings.mouseInputEnabled ? "crosshair" : "default",
                 }}
+                onPointerDown={handleStagePointerDown}
                 onPointerUp={handleStagePointerUp}
+                onPointerCancel={handleStagePointerCancel}
                 onContextMenu={(e) => e.preventDefault()}
               >
                 <LiveMirrorCanvas
@@ -4140,6 +4165,7 @@ function App() {
                 }}
                 onPointerDown={handleFullscreenStagePointerDown}
                 onPointerUp={handleStagePointerUp}
+                onPointerCancel={handleStagePointerCancel}
                 onContextMenu={(e) => e.preventDefault()}
               >
                 {/* Free Look Status Indicator (Designated Orange Reference Position) */}
