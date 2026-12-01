@@ -780,7 +780,11 @@ pub fn send_input_key(port: Option<u16>, key_code: Option<i64>, key: Option<Stri
         "keyCode": key_code,
         "key": key
     });
-    send_companion_command(target_port, &payload.to_string())
+    let serialized = payload.to_string();
+    match send_companion_command(target_port, &serialized) {
+        Ok(ack) if ack.success => Ok(ack),
+        _ => dispatch_adb_input_fallback(&serialized),
+    }
 }
 
 #[tauri::command]
@@ -804,7 +808,11 @@ pub fn send_input_touch_down(port: Option<u16>, x: f32, y: f32) -> Result<InputA
         "x": x,
         "y": y
     });
-    send_companion_command(target_port, &payload.to_string())
+    let serialized = payload.to_string();
+    match send_companion_command(target_port, &serialized) {
+        Ok(ack) if ack.success => Ok(ack),
+        _ => dispatch_adb_input_fallback(&serialized),
+    }
 }
 
 #[tauri::command]
@@ -815,7 +823,11 @@ pub fn send_input_touch_up(port: Option<u16>, x: f32, y: f32) -> Result<InputAck
         "x": x,
         "y": y
     });
-    send_companion_command(target_port, &payload.to_string())
+    let serialized = payload.to_string();
+    match send_companion_command(target_port, &serialized) {
+        Ok(ack) if ack.success => Ok(ack),
+        _ => dispatch_adb_input_fallback(&serialized),
+    }
 }
 
 #[tauri::command]
@@ -826,7 +838,11 @@ pub fn send_input_touch_move(port: Option<u16>, x: f32, y: f32) -> Result<InputA
         "x": x,
         "y": y
     });
-    send_companion_command(target_port, &payload.to_string())
+    let serialized = payload.to_string();
+    match send_companion_command(target_port, &serialized) {
+        Ok(ack) if ack.success => Ok(ack),
+        _ => dispatch_adb_input_fallback(&serialized),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1900,6 +1916,257 @@ pub fn set_device_clipboard(text: String, serial: Option<String>) -> Result<Stri
     }
 
     Ok("Clipboard synchronized with Android device".to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAndroidApp {
+    pub package_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSharedFile {
+    pub path: String,
+    pub file_name: String,
+    pub folder: String,
+}
+
+fn resolve_requested_serial(serial: Option<String>) -> Result<String, String> {
+    if let Some(value) = serial.filter(|s| !s.trim().is_empty()) {
+        *CACHED_ADB_SERIAL.lock().map_err(|e| e.to_string())? = Some(value.clone());
+        return Ok(value);
+    }
+    if let Some(value) = CACHED_ADB_SERIAL.lock().map_err(|e| e.to_string())?.clone() {
+        return Ok(value);
+    }
+    let value = scan_android_devices()
+        .devices
+        .into_iter()
+        .find(|device| device.authorized)
+        .map(|device| device.serial)
+        .ok_or_else(|| "No authorized Android device is connected.".to_string())?;
+    *CACHED_ADB_SERIAL.lock().map_err(|e| e.to_string())? = Some(value.clone());
+    Ok(value)
+}
+
+fn valid_package_name(package_name: &str) -> bool {
+    let parts: Vec<&str> = package_name.split('.').collect();
+    parts.len() >= 2
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        })
+}
+
+fn valid_shared_storage_path(path: &str) -> bool {
+    let allowed_roots = ["DCIM", "Pictures", "Movies", "Music", "Download", "Documents"];
+    if !path.starts_with("/sdcard/") || path.contains('\\') {
+        return false;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.iter().any(|part| *part == ".." || *part == ".") {
+        return false;
+    }
+    parts.get(2).map(|root| allowed_roots.contains(root)).unwrap_or(false)
+}
+
+/// Lists user-installed Android packages. The returned package IDs can be launched
+/// while the existing screen-mirror stream is active.
+#[tauri::command]
+pub fn list_installed_apps(serial: Option<String>) -> Result<Vec<InstalledAndroidApp>, String> {
+    let adb = find_adb().ok_or_else(|| "ADB executable not found".to_string())?;
+    let target_serial = resolve_requested_serial(serial)?;
+    let output = run_adb_args(
+        &adb,
+        ["-s", target_serial.as_str(), "shell", "pm", "list", "packages", "-3"],
+    )?;
+    if !output.status.success() {
+        return Err(format!(
+            "Could not list installed apps: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let mut apps: Vec<InstalledAndroidApp> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("package:"))
+        .map(str::trim)
+        .filter(|package| valid_package_name(package))
+        .map(|package| InstalledAndroidApp { package_name: package.to_string() })
+        .collect();
+    apps.sort_by(|a, b| a.package_name.to_lowercase().cmp(&b.package_name.to_lowercase()));
+    apps.dedup_by(|a, b| a.package_name == b.package_name);
+    Ok(apps)
+}
+
+/// Launches an installed app on the Android phone; the phone's mirrored display
+/// shows the app running on the laptop.
+#[tauri::command]
+pub fn launch_android_app(package_name: String, serial: Option<String>) -> Result<String, String> {
+    if !valid_package_name(&package_name) {
+        return Err("Invalid Android package name.".to_string());
+    }
+    let adb = find_adb().ok_or_else(|| "ADB executable not found".to_string())?;
+    let target_serial = resolve_requested_serial(serial)?;
+    let output = run_adb_args(
+        &adb,
+        [
+            "-s",
+            target_serial.as_str(),
+            "shell",
+            "monkey",
+            "-p",
+            package_name.as_str(),
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "1",
+        ],
+    )?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() || stdout.contains("No activities found") {
+        return Err(format!(
+            "Could not launch {package_name}: {} {}",
+            stdout.trim(),
+            stderr.trim()
+        ));
+    }
+    Ok(format!("Launch request sent to {package_name}"))
+}
+
+/// Lists files only from Android shared-storage folders. Private app data is
+/// intentionally excluded because Android protects it from ordinary ADB access.
+#[tauri::command]
+pub fn list_shared_storage_files(
+    folder: String,
+    serial: Option<String>,
+) -> Result<Vec<DeviceSharedFile>, String> {
+    let allowed_roots = ["DCIM", "Pictures", "Movies", "Music", "Download", "Documents"];
+    if !allowed_roots.contains(&folder.as_str()) {
+        return Err("Choose DCIM, Pictures, Movies, Music, Download, or Documents.".to_string());
+    }
+    let adb = find_adb().ok_or_else(|| "ADB executable not found".to_string())?;
+    let target_serial = resolve_requested_serial(serial)?;
+    let remote_root = format!("/sdcard/{folder}");
+    let output = run_adb_args(
+        &adb,
+        [
+            "-s",
+            target_serial.as_str(),
+            "shell",
+            "find",
+            remote_root.as_str(),
+            "-maxdepth",
+            "3",
+            "-type",
+            "f",
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(format!(
+            "Could not list /sdcard/{folder}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let mut files = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let remote_path = line.trim();
+        if remote_path.is_empty() || !valid_shared_storage_path(remote_path) {
+            continue;
+        }
+        let file_name = remote_path.rsplit('/').next().unwrap_or("").to_string();
+        if file_name.is_empty() {
+            continue;
+        }
+        files.push(DeviceSharedFile {
+            path: remote_path.to_string(),
+            file_name,
+            folder: folder.clone(),
+        });
+        if files.len() >= 2000 {
+            break;
+        }
+    }
+    files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    Ok(files)
+}
+
+/// Copies one selected shared-storage file into the current user's Downloads folder.
+#[tauri::command]
+pub fn download_shared_storage_file(
+    remote_path: String,
+    serial: Option<String>,
+) -> Result<String, String> {
+    if !valid_shared_storage_path(&remote_path) {
+        return Err("Only files inside DCIM, Pictures, Movies, Music, Download, or Documents can be copied.".to_string());
+    }
+    let adb = find_adb().ok_or_else(|| "ADB executable not found".to_string())?;
+    let target_serial = resolve_requested_serial(serial)?;
+    let file_name = std::path::Path::new(&remote_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| "Invalid file name in device path.".to_string())?;
+
+    let home = env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .ok_or_else(|| "Could not resolve the current user's home folder.".to_string())?;
+    let downloads = PathBuf::from(home).join("Downloads").join("UNI Mobile");
+    std::fs::create_dir_all(&downloads)
+        .map_err(|e| format!("Could not create Downloads folder: {e}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let destination = downloads.join(format!("{stamp}_{file_name}"));
+
+    let output = run_adb_args(
+        &adb,
+        [
+            "-s".to_string(),
+            target_serial,
+            "pull".to_string(),
+            remote_path,
+            destination.to_string_lossy().into_owned(),
+        ],
+    )?;
+    if !output.status.success() || !destination.is_file() {
+        return Err(format!(
+            "File transfer failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(destination.to_string_lossy().into_owned())
+}
+
+/// Sends a single printable ASCII character to the focused Android text field.
+/// This is intentionally limited to letters, digits, and spaces; callers should use
+/// send_input_key for navigation and editing keys.
+#[tauri::command]
+pub fn send_input_text(text: String, serial: Option<String>) -> Result<String, String> {
+    if text.is_empty() || text.len() > 8 {
+        return Err("Text input must contain 1 to 8 characters.".to_string());
+    }
+    if !text.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == ' ') {
+        return Err("For safety, direct text input supports only ASCII letters, digits, and spaces.".to_string());
+    }
+
+    let adb = find_adb().ok_or_else(|| "ADB executable not found".to_string())?;
+    let target_serial = resolve_requested_serial(serial)?;
+    let encoded = text.replace(' ', "%s");
+    let output = run_adb_args(
+        &adb,
+        ["-s", target_serial.as_str(), "shell", "input", "text", encoded.as_str()],
+    )?;
+    if !output.status.success() {
+        return Err(format!(
+            "Android text input failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok("Text sent to the focused Android app.".to_string())
 }
 
 #[tauri::command]

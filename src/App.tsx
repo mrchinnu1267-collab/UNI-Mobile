@@ -36,7 +36,7 @@ import {
   Square,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LiveMirrorCanvas } from "./LiveMirrorCanvas";
+import { LiveMirrorCanvas, type TouchCoordinateEvent } from "./LiveMirrorCanvas";
 import { ScreenViewerWindow } from "./ScreenViewerWindow";
 import { GamingViewerWindow } from "./GamingViewerWindow";
 import {
@@ -44,7 +44,9 @@ import {
   type ClickDiagnostics,
   type InteractionSettings,
 } from "./utils/clickEngine";
-import { type VideoRect } from "./utils/coordinates";
+import { calculateVideoRect, isPointInsideVideo, type VideoRect } from "./utils/coordinates";
+import { MouseTouchController, type NormalizedTouchPoint } from "./utils/mouseTouchController";
+import { JoystickController, type JoystickGeometry } from "./utils/joystickController";
 import {
   HudOverlayView,
   HudEditorPanel,
@@ -936,6 +938,15 @@ function DevicePage({
   const [wirelessIp, setWirelessIp] = useState("192.168.0.111:5555");
   const [wirelessConnecting, setWirelessConnecting] = useState(false);
   const [wirelessMessage, setWirelessMessage] = useState<string | null>(null);
+  const [installedApps, setInstalledApps] = useState<Array<{ packageName: string }>>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appsError, setAppsError] = useState<string | null>(null);
+  const [storageFolder, setStorageFolder] = useState("DCIM");
+  const [sharedFiles, setSharedFiles] = useState<Array<{ path: string; fileName: string; folder: string }>>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+  const [phoneDataMessage, setPhoneDataMessage] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -960,6 +971,70 @@ function DevicePage({
       if (mountedRef.current) {
         setWirelessConnecting(false);
       }
+    }
+  };
+
+  const refreshInstalledApps = async () => {
+    if (!selectedDevice) return;
+    setAppsLoading(true);
+    setAppsError(null);
+    try {
+      const result = await invoke<Array<{ packageName: string }>>("list_installed_apps", {
+        serial: selectedDevice.serial,
+      });
+      setInstalledApps(result);
+    } catch (error) {
+      setAppsError(String(error));
+    } finally {
+      setAppsLoading(false);
+    }
+  };
+
+  const launchInstalledApp = async (packageName: string) => {
+    if (!selectedDevice) return;
+    setPhoneDataMessage(null);
+    try {
+      const message = await invoke<string>("launch_android_app", {
+        packageName,
+        serial: selectedDevice.serial,
+      });
+      setPhoneDataMessage(message);
+    } catch (error) {
+      setPhoneDataMessage(`Could not launch app: ${String(error)}`);
+    }
+  };
+
+  const refreshSharedFiles = async () => {
+    if (!selectedDevice) return;
+    setFilesLoading(true);
+    setFilesError(null);
+    try {
+      const result = await invoke<Array<{ path: string; fileName: string; folder: string }>>(
+        "list_shared_storage_files",
+        { folder: storageFolder, serial: selectedDevice.serial },
+      );
+      setSharedFiles(result);
+    } catch (error) {
+      setFilesError(String(error));
+    } finally {
+      setFilesLoading(false);
+    }
+  };
+
+  const downloadSharedFile = async (remotePath: string) => {
+    if (!selectedDevice) return;
+    setDownloadingPath(remotePath);
+    setFilesError(null);
+    try {
+      const savedPath = await invoke<string>("download_shared_storage_file", {
+        remotePath,
+        serial: selectedDevice.serial,
+      });
+      setPhoneDataMessage(`Saved to ${savedPath}`);
+    } catch (error) {
+      setFilesError(String(error));
+    } finally {
+      setDownloadingPath(null);
     }
   };
 
@@ -1179,6 +1254,60 @@ function DevicePage({
             </div>
           )}
         </Panel>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "14px", marginTop: "14px" }}>
+          <Panel title="Installed mobile apps" eyebrow="PHONE APP LAUNCHER">
+            <p style={{ color: "var(--text-muted)", fontSize: "12px", margin: "0 0 12px" }}>
+              Launch an app on your Android phone. Keep Mirroring open to use the app on your laptop screen.
+            </p>
+            <button className="primary-button" onClick={() => void refreshInstalledApps()} disabled={!selectedDevice || appsLoading}>
+              {appsLoading ? "Loading apps..." : "Load installed apps"}
+            </button>
+            {appsError && <div className="status-notice warning" style={{ marginTop: "10px" }}>{appsError}</div>}
+            <div style={{ display: "grid", gap: "7px", marginTop: "12px", maxHeight: "300px", overflowY: "auto" }}>
+              {installedApps.map((app) => (
+                <div key={app.packageName} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "8px 10px", border: "1px solid var(--border)", borderRadius: "8px" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <strong style={{ display: "block", fontSize: "12px" }}>{app.packageName.split(".").pop()}</strong>
+                    <span style={{ color: "var(--text-muted)", fontSize: "10px", overflowWrap: "anywhere" }}>{app.packageName}</span>
+                  </div>
+                  <button className="secondary-button" onClick={() => void launchInstalledApp(app.packageName)} disabled={!selectedDevice}>Launch</button>
+                </div>
+              ))}
+              {!installedApps.length && !appsLoading && <span style={{ color: "var(--text-muted)", fontSize: "12px" }}>Load apps to see launchable packages.</span>}
+            </div>
+            {phoneDataMessage && <div className="status-notice info" style={{ marginTop: "10px", overflowWrap: "anywhere" }}>{phoneDataMessage}</div>}
+          </Panel>
+
+          <Panel title="Phone files" eyebrow="SHARED STORAGE">
+            <p style={{ color: "var(--text-muted)", fontSize: "12px", margin: "0 0 12px" }}>
+              Browse files in shared folders and copy selected items into your Windows Downloads folder.
+            </p>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <select value={storageFolder} onChange={(event) => setStorageFolder(event.target.value)} disabled={!selectedDevice || filesLoading} style={{ flex: 1, minWidth: "120px", padding: "8px", borderRadius: "7px", border: "1px solid var(--border)", background: "var(--bg-card)", color: "var(--text-main)" }}>
+                {["DCIM", "Pictures", "Movies", "Music", "Download", "Documents"].map((folder) => <option key={folder} value={folder}>{folder}</option>)}
+              </select>
+              <button className="primary-button" onClick={() => void refreshSharedFiles()} disabled={!selectedDevice || filesLoading}>
+                {filesLoading ? "Scanning..." : "Browse"}
+              </button>
+            </div>
+            {filesError && <div className="status-notice warning" style={{ marginTop: "10px" }}>{filesError}</div>}
+            <div style={{ display: "grid", gap: "7px", marginTop: "12px", maxHeight: "300px", overflowY: "auto" }}>
+              {sharedFiles.map((file) => (
+                <div key={file.path} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "8px 10px", border: "1px solid var(--border)", borderRadius: "8px" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <strong style={{ display: "block", fontSize: "12px", overflowWrap: "anywhere" }}>{file.fileName}</strong>
+                    <span style={{ color: "var(--text-muted)", fontSize: "10px", overflowWrap: "anywhere" }}>{file.path}</span>
+                  </div>
+                  <button className="secondary-button" onClick={() => void downloadSharedFile(file.path)} disabled={!selectedDevice || downloadingPath === file.path}>
+                    {downloadingPath === file.path ? "Copying..." : "Download"}
+                  </button>
+                </div>
+              ))}
+              {!sharedFiles.length && !filesLoading && <span style={{ color: "var(--text-muted)", fontSize: "12px" }}>Choose a folder and browse to list its shared files.</span>}
+            </div>
+          </Panel>
+        </div>
       </div>
     </>
   );
@@ -1210,6 +1339,43 @@ export function MirroringPage({
   const [mirroringError, setMirroringError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const { showAlert } = useDialog();
+
+  useEffect(() => {
+    if (!selectedDevice) return;
+    const handlePhoneKeyboard = (e: KeyboardEvent) => {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        (active instanceof HTMLElement && active.isContentEditable) ||
+        e.ctrlKey || e.metaKey || e.altKey
+      ) return;
+
+      const androidKeyCodes: Record<string, number> = {
+        Enter: 66, Backspace: 67, Tab: 61, Escape: 4,
+        ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22,
+        " ": 62, Delete: 112, Home: 122, End: 123,
+        PageUp: 92, PageDown: 93,
+      };
+      const keyCode = androidKeyCodes[e.key];
+      if (keyCode !== undefined) {
+        e.preventDefault();
+        invoke("send_input_key", { keyCode, serial: selectedDevice.serial }).catch((error) => {
+          console.warn("Android keyboard command failed:", error);
+        });
+        return;
+      }
+
+      if (e.key.length === 1 && /^[a-zA-Z0-9 ]$/.test(e.key)) {
+        e.preventDefault();
+        invoke("send_input_text", { text: e.key, serial: selectedDevice.serial }).catch((error) => {
+          console.warn("Android text input failed:", error);
+        });
+      }
+    };
+    window.addEventListener("keydown", handlePhoneKeyboard);
+    return () => window.removeEventListener("keydown", handlePhoneKeyboard);
+  }, [selectedDevice?.serial]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1270,6 +1436,41 @@ export function MirroringPage({
     }
   };
 
+  // Normal phone mode: mouse down/move/up becomes a continuous Android touch.
+  const handlePhonePointerDown = (coords: TouchCoordinateEvent, button: number) => {
+    if (button !== 0) return;
+    invoke("send_input_touch_down", { x: coords.normX, y: coords.normY }).catch((error) => {
+      console.warn("Android touch down failed:", error);
+    });
+  };
+
+  const handlePhonePointerMove = (coords: TouchCoordinateEvent, isDown: boolean) => {
+    if (!isDown) return;
+    invoke("send_input_touch_move", { x: coords.normX, y: coords.normY }).catch((error) => {
+      console.warn("Android touch move failed:", error);
+    });
+  };
+
+  const handlePhonePointerUp = (coords: TouchCoordinateEvent, button: number) => {
+    if (button !== 0) return;
+    invoke("send_input_touch_up", { x: coords.normX, y: coords.normY }).catch((error) => {
+      console.warn("Android touch up failed:", error);
+    });
+  };
+
+  const handlePhoneWheel = (deltaX: number, deltaY: number, coords: TouchCoordinateEvent) => {
+    const distance = 0.18;
+    const endX = Math.max(0.02, Math.min(0.98, coords.normX + Math.sign(deltaX) * distance));
+    const endY = Math.max(0.02, Math.min(0.98, coords.normY + Math.sign(deltaY) * distance));
+    invoke("send_input_swipe", {
+      startX: coords.normX,
+      startY: coords.normY,
+      endX,
+      endY,
+      duration: 180,
+    }).catch((error) => console.warn("Android wheel scroll failed:", error));
+  };
+
   return (
     <>
       {/* Fullscreen Scrcpy-Style Mirroring Overlay */}
@@ -1327,11 +1528,10 @@ export function MirroringPage({
             isMirroring={mirroringActive}
             scaleMode={scaleMode}
             style={{ width: "100%", height: "100%", borderRadius: 0 }}
-            onTap={(coords) => {
-              invoke("send_input_tap", { x: coords.normX, y: coords.normY, duration: 50 }).catch((err) => {
-                console.warn("Direct mirror click failed:", err);
-              });
-            }}
+            onPointerDown={handlePhonePointerDown}
+            onPointerMove={handlePhonePointerMove}
+            onPointerUp={handlePhonePointerUp}
+            onWheelScroll={handlePhoneWheel}
           />
         </div>
       )}
@@ -1373,11 +1573,10 @@ export function MirroringPage({
                 <LiveMirrorCanvas
                   isMirroring={mirroringActive}
                   scaleMode={scaleMode}
-                  onTap={(coords) => {
-                    invoke("send_input_tap", { x: coords.normX, y: coords.normY, duration: 50 }).catch((err) => {
-                      console.warn("Direct mirror click failed:", err);
-                    });
-                  }}
+                  onPointerDown={handlePhonePointerDown}
+                  onPointerMove={handlePhonePointerMove}
+                  onPointerUp={handlePhonePointerUp}
+                  onWheelScroll={handlePhoneWheel}
                 />
               </div>
             ) : (
@@ -1778,6 +1977,36 @@ export function GamingPage({
   useEffect(() => {
     if (editMode) return;
 
+    const joystickControllers = new Map<number, JoystickController>();
+    const getJoystickController = (mapping: KeyMapping) => {
+      let controller = joystickControllers.get(mapping.id);
+      if (!controller) {
+        controller = new JoystickController();
+        joystickControllers.set(mapping.id, controller);
+      }
+      return controller;
+    };
+    const getJoystickGeometry = (mapping: KeyMapping): JoystickGeometry => ({
+      x: Math.max(0.01, Math.min(0.99, mapping.x / 100)),
+      y: Math.max(0.01, Math.min(0.99, mapping.y / 100)),
+      radius: Math.max(0.03, Math.min(0.22,
+        ((Number(mapping.size) || 80) / 1000) *
+        ((Number(mapping.settings?.radius) || 72) / 72)
+      )),
+    });
+    const getJoystickDirection = (mapping: KeyMapping, key: string) => {
+      const settings = mapping.settings ?? {};
+      const up = String(settings.upKey ?? "W").toUpperCase();
+      const down = String(settings.downKey ?? "S").toUpperCase();
+      const left = String(settings.leftKey ?? "A").toUpperCase();
+      const right = String(settings.rightKey ?? "D").toUpperCase();
+      if (key === up) return "W";
+      if (key === down) return "S";
+      if (key === left) return "A";
+      if (key === right) return "D";
+      return key;
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
       if (
@@ -1788,6 +2017,7 @@ export function GamingPage({
         return;
       }
 
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -1796,13 +2026,17 @@ export function GamingPage({
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
       // Find matching mappings
       const matched = mappings.filter((m) => {
         const mKey = m.key.toUpperCase();
         if (mKey === normKey || mKey === keyUpper) return true;
-        if (m.kind === "dpad") {
+        if (m.kind === "dpad" || m.kind === "joystick") {
           const up = String(m.settings?.upKey ?? "W").toUpperCase();
           const down = String(m.settings?.downKey ?? "S").toUpperCase();
           const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -1854,25 +2088,15 @@ export function GamingPage({
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
             invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
-          } else if (m.kind === "dpad") {
-            const up = String(m.settings?.upKey ?? "W").toUpperCase();
-            const down = String(m.settings?.downKey ?? "S").toUpperCase();
-            const left = String(m.settings?.leftKey ?? "A").toUpperCase();
-            const right = String(m.settings?.rightKey ?? "D").toUpperCase();
-            const step = 0.08;
-            let x2 = xNorm;
-            let y2 = yNorm;
-            if (normKey === up) y2 = Math.max(0.05, yNorm - step);
-            else if (normKey === down) y2 = Math.min(0.95, yNorm + step);
-            else if (normKey === left) x2 = Math.max(0.05, xNorm - step);
-            else if (normKey === right) x2 = Math.min(0.95, xNorm + step);
-            invoke("send_input_swipe", { startX: xNorm, startY: yNorm, endX: x2, endY: y2, duration: 100 }).catch(() => {});
+          } else if (m.kind === "dpad" || m.kind === "joystick") {
+            getJoystickController(m).handleKeyDown(getJoystickDirection(m, normKey), getJoystickGeometry(m));
           }
         });
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -1881,12 +2105,24 @@ export function GamingPage({
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
+      mappings.forEach((mapping) => {
+        if (mapping.kind === "dpad" || mapping.kind === "joystick") {
+          joystickControllers.get(mapping.id)?.handleKeyUp(getJoystickDirection(mapping, normKey), getJoystickGeometry(mapping));
+        }
+      });
       setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
     };
 
-    const handleClear = () => setPressedKeys([]);
+    const handleClear = () => {
+      joystickControllers.forEach((controller) => controller.releaseAll());
+      setPressedKeys([]);
+    };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
@@ -1897,8 +2133,10 @@ export function GamingPage({
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleClear);
       document.removeEventListener("visibilitychange", handleClear);
+      joystickControllers.forEach((controller) => controller.destroy());
+      joystickControllers.clear();
     };
-  }, [editMode, mappings]);
+  }, [editMode, activeTab, mappings]);
 
   // Stage pointer handler - strictly direct left-click single tap in Use Mode
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
@@ -2895,6 +3133,19 @@ function App() {
 
   const [devices, setDevices] = useState<AndroidDevice[]>([]);
   const [activeTab, setActiveTab] = useState<string>("mirror");
+  const [controlMode, setControlMode] = useState<"normal" | "gaming">(() => {
+    try {
+      return window.localStorage.getItem("uni-mobile-control-mode") === "gaming" ? "gaming" : "normal";
+    } catch {
+      return "normal";
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("uni-mobile-control-mode", controlMode);
+    } catch {}
+  }, [controlMode]);
 
   // Dockable Toolbar State (Zone C)
   const [toolbarOpen, setToolbarOpen] = useState<boolean>(() => {
@@ -2941,6 +3192,13 @@ function App() {
     });
   }
   const clickEngine = clickEngineRef.current;
+
+  const mouseTouchRef = useRef<MouseTouchController | null>(null);
+  if (!mouseTouchRef.current) {
+    mouseTouchRef.current = new MouseTouchController();
+  }
+  const mouseTouch = mouseTouchRef.current;
+  const normalKeyboardQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const [settings, setSettings] = useState<InteractionSettings>(() => clickEngine.getSettings());
   const [diagnostics, setDiagnostics] = useState<ClickDiagnostics>(() => clickEngine.getDiagnostics());
@@ -3473,8 +3731,70 @@ function App() {
     }
   }, [activeProfile, orientation, overlayOpacity, overlaysVisible]);
 
-  // Stage pointer handler - strictly left-click single tap in Use Mode
+  const getStageTouchPoint = (
+    clientX: number,
+    clientY: number,
+    stage: HTMLElement,
+  ): NormalizedTouchPoint | null => {
+    const rect = stage.getBoundingClientRect();
+    const videoW = streamDims.width > 0 ? streamDims.width : (liveOrientation === "landscape" ? 1920 : 1080);
+    const videoH = streamDims.height > 0 ? streamDims.height : (liveOrientation === "landscape" ? 1080 : 1920);
+    const rendered = calculateVideoRect(rect.width, rect.height, videoW, videoH, settings.scaleMode);
+    const relativeX = clientX - rect.left;
+    const relativeY = clientY - rect.top;
+    if (!isPointInsideVideo(relativeX, relativeY, rect.width, rect.height, rendered, settings.scaleMode)) {
+      return null;
+    }
+    return {
+      x: Math.max(0, Math.min(1, (relativeX - rendered.left) / Math.max(1, rendered.width))),
+      y: Math.max(0, Math.min(1, (relativeY - rendered.top) / Math.max(1, rendered.height))),
+    };
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (editMode || controlMode !== "normal" || e.button !== 0 || e.isPrimary === false) return;
+    if (
+      relativeNav.getState() !== "OFF" ||
+      (typeof document !== "undefined" && document.pointerLockElement !== null) ||
+      performance.now() - relativeNav.getLastTransitionTime() < 400
+    ) {
+      e.preventDefault();
+      return;
+    }
+    const point = getStageTouchPoint(e.clientX, e.clientY, e.currentTarget);
+    if (!point) return;
+    mouseTouch.begin(e.pointerId, e.clientX, e.clientY, point);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (controlMode !== "normal" || editMode) return;
+    const point = getStageTouchPoint(e.clientX, e.clientY, e.currentTarget);
+    if (point) mouseTouch.move(e.pointerId, e.clientX, e.clientY, point);
+  };
+
+  const handleStagePointerCancel = (_e: React.PointerEvent<HTMLDivElement>) => {
+    if (controlMode === "normal") void mouseTouch.cancel();
+  };
+
+  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (controlMode !== "normal" || editMode) return;
+    const point = getStageTouchPoint(e.clientX, e.clientY, e.currentTarget);
+    if (!point) return;
+    e.preventDefault();
+    void mouseTouch.scroll(point, e.deltaX, e.deltaY);
+  };
+
+  // A short left click remains a tap; a held movement becomes a drag.
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
+    const point = getStageTouchPoint(e.clientX, e.clientY, e.currentTarget);
+    const wasDrag = controlMode === "normal"
+      ? await mouseTouch.end(e.pointerId, point ?? undefined)
+      : false;
+    if (wasDrag) return;
+
     if (editMode) return;
     // CRITICAL (Phantom Touch Audit): Prevent synthetic pointerup/center taps during pointer lock and lock transitions
     if (relativeNav.getState() !== "OFF") return;
@@ -3500,6 +3820,15 @@ function App() {
     );
   };
 
+  useEffect(() => {
+    if (controlMode !== "normal" || editMode || activeTab === "home") {
+      void mouseTouch.cancel();
+    }
+    return () => {
+      void mouseTouch.cancel();
+    };
+  }, [controlMode, editMode, activeTab, mouseTouch]);
+
   // Fullscreen Stage pointer down - strictly isolated:
   // Mouse clicks NEVER activate, deactivate, or toggle Free Look (F1 only)
   const handleFullscreenStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -3514,9 +3843,27 @@ function App() {
     }
   };
 
-  // Keyboard shortcut listener for Use Mode
+  // BlueStacks-style key mapping is active only in Gaming mode.
   useEffect(() => {
-    if (editMode || activeTab === "home") return;
+    if (editMode || activeTab === "home" || controlMode !== "gaming") return;
+
+    const joystickControllers = new Map<number, JoystickController>();
+    const getJoystickController = (mapping: KeyMapping) => {
+      let controller = joystickControllers.get(mapping.id);
+      if (!controller) {
+        controller = new JoystickController();
+        joystickControllers.set(mapping.id, controller);
+      }
+      return controller;
+    };
+    const getJoystickGeometry = (mapping: KeyMapping): JoystickGeometry => ({
+      x: Math.max(0.01, Math.min(0.99, mapping.x / 100)),
+      y: Math.max(0.01, Math.min(0.99, mapping.y / 100)),
+      radius: Math.max(0.03, Math.min(0.22,
+        ((Number(mapping.size) || 80) / 1000) *
+        ((Number(mapping.settings?.radius) || 72) / 72)
+      )),
+    });
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
@@ -3528,6 +3875,7 @@ function App() {
         return;
       }
 
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -3536,12 +3884,16 @@ function App() {
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
       const matched = mappings.filter((m) => {
         const mKey = m.key.toUpperCase();
         if (mKey === normKey || mKey === keyUpper) return true;
-        if (m.kind === "dpad") {
+        if (m.kind === "dpad" || m.kind === "joystick") {
           const up = String(m.settings?.upKey ?? "W").toUpperCase();
           const down = String(m.settings?.downKey ?? "S").toUpperCase();
           const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -3593,25 +3945,15 @@ function App() {
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
             invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
-          } else if (m.kind === "dpad") {
-            const up = String(m.settings?.upKey ?? "W").toUpperCase();
-            const down = String(m.settings?.downKey ?? "S").toUpperCase();
-            const left = String(m.settings?.leftKey ?? "A").toUpperCase();
-            const right = String(m.settings?.rightKey ?? "D").toUpperCase();
-            const step = 0.08;
-            let x2 = xNorm;
-            let y2 = yNorm;
-            if (normKey === up) y2 = Math.max(0.05, yNorm - step);
-            else if (normKey === down) y2 = Math.min(0.95, yNorm + step);
-            else if (normKey === left) x2 = Math.max(0.05, xNorm - step);
-            else if (normKey === right) x2 = Math.min(0.95, xNorm + step);
-            invoke("send_input_swipe", { startX: xNorm, startY: yNorm, endX: x2, endY: y2, duration: 100 }).catch(() => {});
+          } else if (m.kind === "dpad" || m.kind === "joystick") {
+            getJoystickController(m).handleKeyDown(normKey, getJoystickGeometry(m));
           }
         });
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -3620,12 +3962,24 @@ function App() {
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
+      mappings.forEach((mapping) => {
+        if (mapping.kind === "dpad" || mapping.kind === "joystick") {
+          joystickControllers.get(mapping.id)?.handleKeyUp(normKey, getJoystickGeometry(mapping));
+        }
+      });
       setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
     };
 
-    const handleClear = () => setPressedKeys([]);
+    const handleClear = () => {
+      joystickControllers.forEach((controller) => controller.releaseAll());
+      setPressedKeys([]);
+    };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
@@ -3637,7 +3991,63 @@ function App() {
       window.removeEventListener("blur", handleClear);
       document.removeEventListener("visibilitychange", handleClear);
     };
-  }, [editMode, activeTab, mappings]);
+  }, [editMode, activeTab, mappings, controlMode]);
+
+  // Normal Phone mode: send standard laptop typing/navigation keys to Android.
+  useEffect(() => {
+    if (controlMode !== "normal" || activeTab === "home" || !selectedDevice) return;
+
+    const specialKeyCodes: Record<string, number> = {
+      Enter: 66,
+      Backspace: 67,
+      Tab: 61,
+      Escape: 111,
+      ArrowUp: 19,
+      ArrowDown: 20,
+      ArrowLeft: 21,
+      ArrowRight: 22,
+      Delete: 112,
+      Home: 122,
+      End: 123,
+      PageUp: 92,
+      PageDown: 93,
+    };
+
+    const handleNormalKeyDown = (event: KeyboardEvent) => {
+      const activeElement = document.activeElement;
+      if (
+        activeElement instanceof HTMLInputElement ||
+        activeElement instanceof HTMLTextAreaElement ||
+        (activeElement instanceof HTMLElement && activeElement.isContentEditable) ||
+        event.ctrlKey || event.altKey || event.metaKey
+      ) {
+        return;
+      }
+
+      if (event.key.length === 1 && /^[A-Za-z0-9 ]$/.test(event.key)) {
+        event.preventDefault();
+        const text = event.key;
+        const serial = selectedDevice.serial;
+        const next = normalKeyboardQueueRef.current
+          .catch(() => undefined)
+          .then(() => invoke("send_input_text", { text, serial }).then(() => undefined));
+        normalKeyboardQueueRef.current = next.catch((error: unknown) => {
+          console.warn("Could not send text to Android:", error);
+        });
+        return;
+      }
+
+      const keyCode = specialKeyCodes[event.key];
+      if (keyCode === undefined || event.repeat) return;
+      event.preventDefault();
+      invoke("send_input_key", { keyCode }).catch((error) => {
+        console.warn("Could not send Android navigation key:", error);
+      });
+    };
+
+    window.addEventListener("keydown", handleNormalKeyDown);
+    return () => window.removeEventListener("keydown", handleNormalKeyDown);
+  }, [controlMode, activeTab, selectedDevice?.serial]);
 
   const handleAddTool = (tool: HudTool) => {
     const newId = Math.max(0, ...mappings.map((m) => m.id)) + 1;
@@ -3973,6 +4383,13 @@ function App() {
               {/* Floating Quick Action Bar */}
               <div className="uni-viewport-quickbar">
                 <button
+                  className={`uni-quickbar-btn ${controlMode === "gaming" ? "active" : ""}`}
+                  onClick={() => setControlMode((mode) => mode === "normal" ? "gaming" : "normal")}
+                  title={controlMode === "normal" ? "Switch to BlueStacks-style Gaming controls" : "Switch to normal phone mouse and keyboard controls"}
+                >
+                  {controlMode === "normal" ? "Normal Phone Mode" : "Gaming Mode"}
+                </button>
+                <button
                   className="uni-quickbar-btn"
                   onClick={() =>
                     updateSetting(
@@ -4009,8 +4426,13 @@ function App() {
                 className="uni-viewport-stage"
                 style={{
                   cursor: editMode ? "default" : settings.mouseInputEnabled ? "crosshair" : "default",
+                  touchAction: "none",
                 }}
+                onPointerDown={handleStagePointerDown}
+                onPointerMove={handleStagePointerMove}
                 onPointerUp={handleStagePointerUp}
+                onPointerCancel={handleStagePointerCancel}
+                onWheel={handleStageWheel}
                 onContextMenu={(e) => e.preventDefault()}
               >
                 <LiveMirrorCanvas
@@ -4232,8 +4654,14 @@ function App() {
                   justifyContent: "center",
                   cursor: relativeNavDiag.isLocked ? "none" : (editMode ? "default" : settings.mouseInputEnabled ? "crosshair" : "default"),
                 }}
-                onPointerDown={handleFullscreenStagePointerDown}
+                onPointerDown={(e) => {
+                  handleFullscreenStagePointerDown(e);
+                  if (!e.defaultPrevented) handleStagePointerDown(e);
+                }}
+                onPointerMove={handleStagePointerMove}
                 onPointerUp={handleStagePointerUp}
+                onPointerCancel={handleStagePointerCancel}
+                onWheel={handleStageWheel}
                 onContextMenu={(e) => e.preventDefault()}
               >
                 {/* Free Look Status Indicator (Designated Orange Reference Position) */}

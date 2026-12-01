@@ -2,7 +2,7 @@ name: UNI Mobile - Secure Windows Build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, feature/phone-link-and-gaming-modes ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
