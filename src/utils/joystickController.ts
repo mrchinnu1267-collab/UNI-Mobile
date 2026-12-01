@@ -1,35 +1,36 @@
 /**
- * Joystick Input Lifecycle Controller for UNI Controls
- * 
- * Implements a strict, reliable state machine:
- * IDLE -> PRESSED -> MOVING -> RELEASED -> IDLE
- * 
- * Guarantees:
- * 1. Active strictly while pressed/held.
- * 2. Instant cancellation on release, pointercancel, window blur, orientation change, or unmount.
- * 3. Session-ID invalidation prevents stale or backlogged ADB commands from executing after release.
- * 4. Zero repeated taps or timers left running when idle.
- * 5. Bounded concurrency (max 1 in-flight swipe).
+ * Held-touch controller for Android movement controls.
+ *
+ * Uses one continuous touch lifecycle:
+ *   DOWN at the control origin -> MOVE while direction changes -> UP on release.
+ *
+ * All commands are serialized so a delayed DOWN/MOVE cannot arrive after UP.
+ * The companion transport can preserve a held touch. The ADB fallback is best-effort
+ * and must not be treated as a multi-pointer transport.
  */
-
 import { invoke } from "@tauri-apps/api/core";
 
 export type JoystickLifecycleState = "IDLE" | "PRESSED" | "MOVING" | "RELEASED";
 
 export interface JoystickGeometry {
-  x: number;      // Normalized 0..1 (center X)
-  y: number;      // Normalized 0..1 (center Y)
-  radius: number; // Normalized 0..1 (outer radius)
+  x: number;
+  y: number;
+  radius: number;
 }
+
+type Point = { x: number; y: number };
+
+const MOVE_KEYS = new Set(["W", "A", "S", "D", "UP", "DOWN", "LEFT", "RIGHT"]);
 
 export class JoystickController {
   private state: JoystickLifecycleState = "IDLE";
-  private sessionId: number = 0;
-  private intervalId: number | null = null;
-  private inFlight: boolean = false;
-  private activeKeys: Set<string> = new Set();
-  private pointerDown: boolean = false;
-  private pointerVector: { dx: number; dy: number } = { dx: 0, dy: 0 };
+  private sessionId = 0;
+  private activeKeys = new Set<string>();
+  private pointerDown = false;
+  private pointerVector = { dx: 0, dy: 0 };
+  private touchActive = false;
+  private lastPoint: Point = { x: 0.5, y: 0.5 };
+  private commandQueue: Promise<void> = Promise.resolve();
   private onLatencyUpdate?: (latencyMs: number) => void;
   private onStateChange?: (state: JoystickLifecycleState) => void;
 
@@ -49,217 +50,150 @@ export class JoystickController {
     return this.state === "MOVING";
   }
 
-  private setState(newState: JoystickLifecycleState): void {
-    if (this.state !== newState) {
-      this.state = newState;
-      this.onStateChange?.(newState);
-    }
+  private setState(next: JoystickLifecycleState): void {
+    if (this.state === next) return;
+    this.state = next;
+    this.onStateChange?.(next);
   }
 
-  /**
-   * Handle directional key press (W, A, S, D, Arrow keys)
-   */
+  private enqueue(
+    command: "send_input_touch_down" | "send_input_touch_move" | "send_input_touch_up",
+    point: Point,
+    session: number,
+    allowAfterRelease = false,
+  ): void {
+    const startedAt = performance.now();
+    const next = this.commandQueue.catch(() => undefined).then(async () => {
+      if (!allowAfterRelease && session !== this.sessionId) return;
+      await invoke(command, { x: point.x, y: point.y });
+      if (command !== "send_input_touch_up" && session === this.sessionId) {
+        this.onLatencyUpdate?.(Math.max(1, Math.round(performance.now() - startedAt)));
+      }
+    });
+    this.commandQueue = next.catch((error: unknown) => {
+      console.warn("Held-touch command failed:", error);
+      if (!allowAfterRelease && session === this.sessionId) {
+        this.release();
+      }
+    });
+  }
+
+  private ensureTouchDown(geometry: JoystickGeometry, session: number): void {
+    if (this.touchActive) return;
+    this.lastPoint = { x: geometry.x, y: geometry.y };
+    this.touchActive = true;
+    this.enqueue("send_input_touch_down", this.lastPoint, session);
+  }
+
   public handleKeyDown(key: string, geometry: JoystickGeometry): void {
-    const moveKeys = ["W", "A", "S", "D", "UP", "DOWN", "LEFT", "RIGHT"];
-    if (!moveKeys.includes(key)) return;
-
-    this.activeKeys.add(key);
-
-    if (this.state === "IDLE") {
+    const normalized = key.toUpperCase();
+    if (!MOVE_KEYS.has(normalized)) return;
+    const wasIdle = this.state === "IDLE";
+    this.activeKeys.add(normalized);
+    if (wasIdle) {
+      this.sessionId += 1;
       this.setState("PRESSED");
     }
-
     this.startOrUpdateMovement(geometry);
   }
 
-  /**
-   * Handle directional key release
-   */
   public handleKeyUp(key: string, geometry: JoystickGeometry): void {
-    const moveKeys = ["W", "A", "S", "D", "UP", "DOWN", "LEFT", "RIGHT"];
-    if (!moveKeys.includes(key)) return;
-
-    this.activeKeys.delete(key);
-
+    this.activeKeys.delete(key.toUpperCase());
     if (this.activeKeys.size === 0 && !this.pointerDown) {
-      this.release(geometry);
-    } else {
-      this.startOrUpdateMovement(geometry);
+      this.release();
+      return;
     }
+    this.startOrUpdateMovement(geometry);
   }
 
-  /**
-   * Handle direct on-screen pointer press on joystick
-   */
   public handlePointerDown(normX: number, normY: number, geometry: JoystickGeometry): void {
+    if (this.state === "IDLE") {
+      this.sessionId += 1;
+      this.setState("PRESSED");
+    }
     this.pointerDown = true;
     this.updatePointerVector(normX, normY, geometry);
-
-    if (this.state === "IDLE") {
-      this.setState("PRESSED");
-    }
-
     this.startOrUpdateMovement(geometry);
   }
 
-  /**
-   * Handle direct on-screen pointer drag
-   */
   public handlePointerMove(normX: number, normY: number, geometry: JoystickGeometry): void {
     if (!this.pointerDown) return;
     this.updatePointerVector(normX, normY, geometry);
     this.startOrUpdateMovement(geometry);
   }
 
-  /**
-   * Handle direct on-screen pointer release or cancel
-   */
   public handlePointerUp(geometry: JoystickGeometry): void {
     if (!this.pointerDown) return;
     this.pointerDown = false;
     this.pointerVector = { dx: 0, dy: 0 };
-
     if (this.activeKeys.size === 0) {
-      this.release(geometry);
+      this.release();
     } else {
       this.startOrUpdateMovement(geometry);
     }
   }
 
   private updatePointerVector(normX: number, normY: number, geometry: JoystickGeometry): void {
-    const dx = normX - geometry.x;
-    const dy = normY - geometry.y;
-    this.pointerVector = { dx, dy };
+    this.pointerVector = { dx: normX - geometry.x, dy: normY - geometry.y };
   }
 
   private getCurrentVector(): { dx: number; dy: number } {
     let dx = 0;
     let dy = 0;
-
-    // Keyboard vectors
     if (this.activeKeys.has("W") || this.activeKeys.has("UP")) dy -= 1;
     if (this.activeKeys.has("S") || this.activeKeys.has("DOWN")) dy += 1;
     if (this.activeKeys.has("A") || this.activeKeys.has("LEFT")) dx -= 1;
     if (this.activeKeys.has("D") || this.activeKeys.has("RIGHT")) dx += 1;
-
-    // Pointer vector takes priority or combines if keyboard is idle
     if (this.pointerDown) {
       dx = this.pointerVector.dx;
       dy = this.pointerVector.dy;
     }
-
     return { dx, dy };
   }
 
   private startOrUpdateMovement(geometry: JoystickGeometry): void {
+    const session = this.sessionId;
+    this.ensureTouchDown(geometry, session);
+
     const { dx, dy } = this.getCurrentVector();
-    if (dx === 0 && dy === 0) {
-      this.release(geometry);
+    const length = Math.hypot(dx, dy);
+    if (length < 0.005) {
+      this.setState("PRESSED");
       return;
     }
 
-    this.setState("MOVING");
-
-    // Invalidate prior loop instances by incrementing session
-    const currentSession = ++this.sessionId;
-
-    if (this.intervalId !== null) {
-      window.clearInterval(this.intervalId);
-      this.intervalId = null;
-    }
-
-    const runStep = () => {
-      this.executeSwipeStep(geometry, currentSession);
+    const radius = Math.max(0.01, Math.min(0.25, geometry.radius));
+    const intensity = this.pointerDown ? Math.min(1, length / radius) : 1;
+    const target = {
+      x: Math.max(0.01, Math.min(0.99, geometry.x + (dx / length) * radius * intensity)),
+      y: Math.max(0.01, Math.min(0.99, geometry.y + (dy / length) * radius * intensity)),
     };
 
-    // Execute initial step immediately
-    runStep();
-
-    // Maintain cadence strictly while held
-    this.intervalId = window.setInterval(runStep, 100);
+    this.lastPoint = target;
+    this.setState("MOVING");
+    this.enqueue("send_input_touch_move", target, session);
   }
 
-  private executeSwipeStep(geometry: JoystickGeometry, session: number): void {
-    if (this.state !== "MOVING" || session !== this.sessionId) return;
-    if (this.inFlight) return; // Strict bounded queue: drop tick if prior swipe is still running
-
-    const { dx, dy } = this.getCurrentVector();
-    if (dx === 0 && dy === 0) {
-      this.stopInterval();
-      return;
-    }
-
-    const len = Math.hypot(dx, dy);
-    if (len < 0.005) return;
-
-    const nx = dx / len;
-    const ny = dy / len;
-
-    const targetX = Math.max(0, Math.min(1, geometry.x + nx * geometry.radius));
-    const targetY = Math.max(0, Math.min(1, geometry.y + ny * geometry.radius));
-
-    this.inFlight = true;
-    const t0 = performance.now();
-
-    invoke("send_input_swipe", {
-      startX: geometry.x,
-      startY: geometry.y,
-      endX: targetX,
-      endY: targetY,
-      duration: 110,
-    })
-      .then(() => {
-        if (session === this.sessionId && this.state === "MOVING") {
-          this.onLatencyUpdate?.(Math.max(2, Math.round(performance.now() - t0)));
-        }
-      })
-      .catch((_err) => {
-        // Disconnect or command failure terminates session immediately
-        if (session === this.sessionId) {
-          this.releaseAll();
-        }
-      })
-      .finally(() => {
-        if (session === this.sessionId) {
-          this.inFlight = false;
-        }
-      });
-  }
-
-  /**
-   * Transition: MOVING/PRESSED -> RELEASED -> IDLE
-   * Halts all movement immediately. No residual taps or background timers.
-   */
-  public release(_geometry?: JoystickGeometry): void {
-    // Priority: immediate cancellation
-    this.stopInterval();
-    this.sessionId++; // Invalidate any in-flight promises from this session
-    this.inFlight = false;
+  /** Release the active touch and cancel any queued movement from its session. */
+  public release(): void {
+    const hadTouch = this.touchActive;
+    const releasePoint = this.lastPoint;
+    this.sessionId += 1;
     this.activeKeys.clear();
     this.pointerDown = false;
     this.pointerVector = { dx: 0, dy: 0 };
-
+    this.touchActive = false;
     this.setState("RELEASED");
+    if (hadTouch) {
+      this.enqueue("send_input_touch_up", releasePoint, this.sessionId, true);
+    }
     this.setState("IDLE");
   }
 
-  /**
-   * Safety release: invoked on window blur, visibility change, orientation change, USB disconnect, unmount
-   */
   public releaseAll(): void {
     this.release();
   }
 
-  private stopInterval(): void {
-    if (this.intervalId !== null) {
-      window.clearInterval(this.intervalId);
-      this.intervalId = null;
-    }
-  }
-
-  /**
-   * Clean destruction for unmount
-   */
   public destroy(): void {
     this.releaseAll();
   }
