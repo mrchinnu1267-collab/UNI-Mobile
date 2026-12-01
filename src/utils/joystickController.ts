@@ -63,6 +63,7 @@ export class JoystickController {
     const moveKeys = ["W", "A", "S", "D", "UP", "DOWN", "LEFT", "RIGHT"];
     if (!moveKeys.includes(key)) return;
 
+    if (this.activeKeys.has(key)) return;
     this.activeKeys.add(key);
 
     if (this.state === "IDLE") {
