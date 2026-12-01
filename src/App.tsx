@@ -937,6 +937,15 @@ function DevicePage({
   const [wirelessIp, setWirelessIp] = useState("192.168.0.111:5555");
   const [wirelessConnecting, setWirelessConnecting] = useState(false);
   const [wirelessMessage, setWirelessMessage] = useState<string | null>(null);
+  const [installedApps, setInstalledApps] = useState<Array<{ packageName: string }>>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appsError, setAppsError] = useState<string | null>(null);
+  const [storageFolder, setStorageFolder] = useState("DCIM");
+  const [sharedFiles, setSharedFiles] = useState<Array<{ path: string; fileName: string; folder: string }>>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+  const [phoneDataMessage, setPhoneDataMessage] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -961,6 +970,70 @@ function DevicePage({
       if (mountedRef.current) {
         setWirelessConnecting(false);
       }
+    }
+  };
+
+  const refreshInstalledApps = async () => {
+    if (!selectedDevice) return;
+    setAppsLoading(true);
+    setAppsError(null);
+    try {
+      const result = await invoke<Array<{ packageName: string }>>("list_installed_apps", {
+        serial: selectedDevice.serial,
+      });
+      setInstalledApps(result);
+    } catch (error) {
+      setAppsError(String(error));
+    } finally {
+      setAppsLoading(false);
+    }
+  };
+
+  const launchInstalledApp = async (packageName: string) => {
+    if (!selectedDevice) return;
+    setPhoneDataMessage(null);
+    try {
+      const message = await invoke<string>("launch_android_app", {
+        packageName,
+        serial: selectedDevice.serial,
+      });
+      setPhoneDataMessage(message);
+    } catch (error) {
+      setPhoneDataMessage(`Could not launch app: ${String(error)}`);
+    }
+  };
+
+  const refreshSharedFiles = async () => {
+    if (!selectedDevice) return;
+    setFilesLoading(true);
+    setFilesError(null);
+    try {
+      const result = await invoke<Array<{ path: string; fileName: string; folder: string }>>(
+        "list_shared_storage_files",
+        { folder: storageFolder, serial: selectedDevice.serial },
+      );
+      setSharedFiles(result);
+    } catch (error) {
+      setFilesError(String(error));
+    } finally {
+      setFilesLoading(false);
+    }
+  };
+
+  const downloadSharedFile = async (remotePath: string) => {
+    if (!selectedDevice) return;
+    setDownloadingPath(remotePath);
+    setFilesError(null);
+    try {
+      const savedPath = await invoke<string>("download_shared_storage_file", {
+        remotePath,
+        serial: selectedDevice.serial,
+      });
+      setPhoneDataMessage(`Saved to ${savedPath}`);
+    } catch (error) {
+      setFilesError(String(error));
+    } finally {
+      setDownloadingPath(null);
     }
   };
 
@@ -1180,6 +1253,60 @@ function DevicePage({
             </div>
           )}
         </Panel>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "14px", marginTop: "14px" }}>
+          <Panel title="Installed mobile apps" eyebrow="PHONE APP LAUNCHER">
+            <p style={{ color: "var(--text-muted)", fontSize: "12px", margin: "0 0 12px" }}>
+              Launch an app on your Android phone. Keep Mirroring open to use the app on your laptop screen.
+            </p>
+            <button className="primary-button" onClick={() => void refreshInstalledApps()} disabled={!selectedDevice || appsLoading}>
+              {appsLoading ? "Loading apps..." : "Load installed apps"}
+            </button>
+            {appsError && <div className="status-notice warning" style={{ marginTop: "10px" }}>{appsError}</div>}
+            <div style={{ display: "grid", gap: "7px", marginTop: "12px", maxHeight: "300px", overflowY: "auto" }}>
+              {installedApps.map((app) => (
+                <div key={app.packageName} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "8px 10px", border: "1px solid var(--border)", borderRadius: "8px" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <strong style={{ display: "block", fontSize: "12px" }}>{app.packageName.split(".").pop()}</strong>
+                    <span style={{ color: "var(--text-muted)", fontSize: "10px", overflowWrap: "anywhere" }}>{app.packageName}</span>
+                  </div>
+                  <button className="secondary-button" onClick={() => void launchInstalledApp(app.packageName)} disabled={!selectedDevice}>Launch</button>
+                </div>
+              ))}
+              {!installedApps.length && !appsLoading && <span style={{ color: "var(--text-muted)", fontSize: "12px" }}>Load apps to see launchable packages.</span>}
+            </div>
+            {phoneDataMessage && <div className="status-notice info" style={{ marginTop: "10px", overflowWrap: "anywhere" }}>{phoneDataMessage}</div>}
+          </Panel>
+
+          <Panel title="Phone files" eyebrow="SHARED STORAGE">
+            <p style={{ color: "var(--text-muted)", fontSize: "12px", margin: "0 0 12px" }}>
+              Browse files in shared folders and copy selected items into your Windows Downloads folder.
+            </p>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <select value={storageFolder} onChange={(event) => setStorageFolder(event.target.value)} disabled={!selectedDevice || filesLoading} style={{ flex: 1, minWidth: "120px", padding: "8px", borderRadius: "7px", border: "1px solid var(--border)", background: "var(--bg-card)", color: "var(--text-main)" }}>
+                {["DCIM", "Pictures", "Movies", "Music", "Download", "Documents"].map((folder) => <option key={folder} value={folder}>{folder}</option>)}
+              </select>
+              <button className="primary-button" onClick={() => void refreshSharedFiles()} disabled={!selectedDevice || filesLoading}>
+                {filesLoading ? "Scanning..." : "Browse"}
+              </button>
+            </div>
+            {filesError && <div className="status-notice warning" style={{ marginTop: "10px" }}>{filesError}</div>}
+            <div style={{ display: "grid", gap: "7px", marginTop: "12px", maxHeight: "300px", overflowY: "auto" }}>
+              {sharedFiles.map((file) => (
+                <div key={file.path} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "8px 10px", border: "1px solid var(--border)", borderRadius: "8px" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <strong style={{ display: "block", fontSize: "12px", overflowWrap: "anywhere" }}>{file.fileName}</strong>
+                    <span style={{ color: "var(--text-muted)", fontSize: "10px", overflowWrap: "anywhere" }}>{file.path}</span>
+                  </div>
+                  <button className="secondary-button" onClick={() => void downloadSharedFile(file.path)} disabled={!selectedDevice || downloadingPath === file.path}>
+                    {downloadingPath === file.path ? "Copying..." : "Download"}
+                  </button>
+                </div>
+              ))}
+              {!sharedFiles.length && !filesLoading && <span style={{ color: "var(--text-muted)", fontSize: "12px" }}>Choose a folder and browse to list its shared files.</span>}
+            </div>
+          </Panel>
+        </div>
       </div>
     </>
   );
