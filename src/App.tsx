@@ -1926,7 +1926,7 @@ export function GamingPage({
       joystickControllers.forEach((controller) => controller.destroy());
       joystickControllers.clear();
     };
-  }, [editMode, mappings]);
+  }, [editMode, activeTab, mappings]);
 
   // Stage pointer handler - strictly direct left-click single tap in Use Mode
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
