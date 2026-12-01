@@ -780,7 +780,11 @@ pub fn send_input_key(port: Option<u16>, key_code: Option<i64>, key: Option<Stri
         "keyCode": key_code,
         "key": key
     });
-    send_companion_command(target_port, &payload.to_string())
+    let serialized = payload.to_string();
+    match send_companion_command(target_port, &serialized) {
+        Ok(ack) if ack.success => Ok(ack),
+        _ => dispatch_adb_input_fallback(&serialized),
+    }
 }
 
 #[tauri::command]
