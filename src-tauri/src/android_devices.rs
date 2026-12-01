@@ -804,7 +804,11 @@ pub fn send_input_touch_down(port: Option<u16>, x: f32, y: f32) -> Result<InputA
         "x": x,
         "y": y
     });
-    send_companion_command(target_port, &payload.to_string())
+    let serialized = payload.to_string();
+    match send_companion_command(target_port, &serialized) {
+        Ok(ack) if ack.success => Ok(ack),
+        _ => dispatch_adb_input_fallback(&serialized),
+    }
 }
 
 #[tauri::command]
@@ -815,7 +819,11 @@ pub fn send_input_touch_up(port: Option<u16>, x: f32, y: f32) -> Result<InputAck
         "x": x,
         "y": y
     });
-    send_companion_command(target_port, &payload.to_string())
+    let serialized = payload.to_string();
+    match send_companion_command(target_port, &serialized) {
+        Ok(ack) if ack.success => Ok(ack),
+        _ => dispatch_adb_input_fallback(&serialized),
+    }
 }
 
 #[tauri::command]
@@ -826,7 +834,11 @@ pub fn send_input_touch_move(port: Option<u16>, x: f32, y: f32) -> Result<InputA
         "x": x,
         "y": y
     });
-    send_companion_command(target_port, &payload.to_string())
+    let serialized = payload.to_string();
+    match send_companion_command(target_port, &serialized) {
+        Ok(ack) if ack.success => Ok(ack),
+        _ => dispatch_adb_input_fallback(&serialized),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
