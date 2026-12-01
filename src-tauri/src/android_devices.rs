@@ -2125,6 +2125,34 @@ pub fn download_shared_storage_file(
     Ok(destination.to_string_lossy().into_owned())
 }
 
+/// Sends a single printable ASCII character to the focused Android text field.
+/// This is intentionally limited to letters, digits, and spaces; callers should use
+/// send_input_key for navigation and editing keys.
+#[tauri::command]
+pub fn send_input_text(text: String, serial: Option<String>) -> Result<String, String> {
+    if text.is_empty() || text.len() > 8 {
+        return Err("Text input must contain 1 to 8 characters.".to_string());
+    }
+    if !text.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == ' ') {
+        return Err("For safety, direct text input supports only ASCII letters, digits, and spaces.".to_string());
+    }
+
+    let adb = find_adb().ok_or_else(|| "ADB executable not found".to_string())?;
+    let target_serial = resolve_requested_serial(serial)?;
+    let encoded = text.replace(' ', "%s");
+    let output = run_adb_args(
+        &adb,
+        ["-s", target_serial.as_str(), "shell", "input", "text", encoded.as_str()],
+    )?;
+    if !output.status.success() {
+        return Err(format!(
+            "Android text input failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok("Text sent to the focused Android app.".to_string())
+}
+
 #[tauri::command]
 pub fn install_apk_file(apk_path: String, serial: Option<String>) -> Result<String, String> {
     let adb = find_adb().ok_or_else(|| "ADB executable not found".to_string())?;
