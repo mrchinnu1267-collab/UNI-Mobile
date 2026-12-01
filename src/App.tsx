@@ -45,6 +45,7 @@ import {
   type InteractionSettings,
 } from "./utils/clickEngine";
 import { type VideoRect } from "./utils/coordinates";
+import { JoystickController, type JoystickGeometry } from "./utils/joystickController";
 import {
   HudOverlayView,
   HudEditorPanel,
@@ -1778,6 +1779,24 @@ export function GamingPage({
   useEffect(() => {
     if (editMode) return;
 
+    const joystickControllers = new Map<number, JoystickController>();
+    const getJoystickController = (mapping: KeyMapping) => {
+      let controller = joystickControllers.get(mapping.id);
+      if (!controller) {
+        controller = new JoystickController();
+        joystickControllers.set(mapping.id, controller);
+      }
+      return controller;
+    };
+    const getJoystickGeometry = (mapping: KeyMapping): JoystickGeometry => ({
+      x: Math.max(0.01, Math.min(0.99, mapping.x / 100)),
+      y: Math.max(0.01, Math.min(0.99, mapping.y / 100)),
+      radius: Math.max(0.03, Math.min(0.22,
+        ((Number(mapping.size) || 80) / 1000) *
+        ((Number(mapping.settings?.radius) || 72) / 72)
+      )),
+    });
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
       if (
@@ -1788,6 +1807,7 @@ export function GamingPage({
         return;
       }
 
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -1796,13 +1816,17 @@ export function GamingPage({
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
       // Find matching mappings
       const matched = mappings.filter((m) => {
         const mKey = m.key.toUpperCase();
         if (mKey === normKey || mKey === keyUpper) return true;
-        if (m.kind === "dpad") {
+        if (m.kind === "dpad" || m.kind === "joystick") {
           const up = String(m.settings?.upKey ?? "W").toUpperCase();
           const down = String(m.settings?.downKey ?? "S").toUpperCase();
           const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -1854,7 +1878,7 @@ export function GamingPage({
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
             invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
-          } else if (m.kind === "dpad") {
+          } else if (m.kind === "dpad" || m.kind === "joystick") {
             const up = String(m.settings?.upKey ?? "W").toUpperCase();
             const down = String(m.settings?.downKey ?? "S").toUpperCase();
             const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -1873,6 +1897,7 @@ export function GamingPage({
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -1881,12 +1906,24 @@ export function GamingPage({
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
+      mappings.forEach((mapping) => {
+        if (mapping.kind === "dpad" || mapping.kind === "joystick") {
+          joystickControllers.get(mapping.id)?.handleKeyUp(normKey, getJoystickGeometry(mapping));
+        }
+      });
       setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
     };
 
-    const handleClear = () => setPressedKeys([]);
+    const handleClear = () => {
+      joystickControllers.forEach((controller) => controller.releaseAll());
+      setPressedKeys([]);
+    };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
@@ -1897,6 +1934,8 @@ export function GamingPage({
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleClear);
       document.removeEventListener("visibilitychange", handleClear);
+      joystickControllers.forEach((controller) => controller.destroy());
+      joystickControllers.clear();
     };
   }, [editMode, mappings]);
 
@@ -3518,6 +3557,24 @@ function App() {
   useEffect(() => {
     if (editMode || activeTab === "home") return;
 
+    const joystickControllers = new Map<number, JoystickController>();
+    const getJoystickController = (mapping: KeyMapping) => {
+      let controller = joystickControllers.get(mapping.id);
+      if (!controller) {
+        controller = new JoystickController();
+        joystickControllers.set(mapping.id, controller);
+      }
+      return controller;
+    };
+    const getJoystickGeometry = (mapping: KeyMapping): JoystickGeometry => ({
+      x: Math.max(0.01, Math.min(0.99, mapping.x / 100)),
+      y: Math.max(0.01, Math.min(0.99, mapping.y / 100)),
+      radius: Math.max(0.03, Math.min(0.22,
+        ((Number(mapping.size) || 80) / 1000) *
+        ((Number(mapping.settings?.radius) || 72) / 72)
+      )),
+    });
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
       if (
@@ -3528,6 +3585,7 @@ function App() {
         return;
       }
 
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -3536,12 +3594,16 @@ function App() {
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
       const matched = mappings.filter((m) => {
         const mKey = m.key.toUpperCase();
         if (mKey === normKey || mKey === keyUpper) return true;
-        if (m.kind === "dpad") {
+        if (m.kind === "dpad" || m.kind === "joystick") {
           const up = String(m.settings?.upKey ?? "W").toUpperCase();
           const down = String(m.settings?.downKey ?? "S").toUpperCase();
           const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -3593,7 +3655,7 @@ function App() {
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
             invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
-          } else if (m.kind === "dpad") {
+          } else if (m.kind === "dpad" || m.kind === "joystick") {
             const up = String(m.settings?.upKey ?? "W").toUpperCase();
             const down = String(m.settings?.downKey ?? "S").toUpperCase();
             const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -3612,6 +3674,7 @@ function App() {
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -3620,12 +3683,24 @@ function App() {
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
+      mappings.forEach((mapping) => {
+        if (mapping.kind === "dpad" || mapping.kind === "joystick") {
+          joystickControllers.get(mapping.id)?.handleKeyUp(normKey, getJoystickGeometry(mapping));
+        }
+      });
       setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
     };
 
-    const handleClear = () => setPressedKeys([]);
+    const handleClear = () => {
+      joystickControllers.forEach((controller) => controller.releaseAll());
+      setPressedKeys([]);
+    };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
