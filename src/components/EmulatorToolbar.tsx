@@ -769,21 +769,21 @@ export function EmulatorToolbar({
                     <button
                       className="uni-secondary-btn"
                       style={{ padding: "8px 4px", fontSize: "11px" }}
-                      onClick={() => invoke("send_input_key", { key_code: 4 }).catch(() => {})}
+                      onClick={() => invoke("send_input_key", { keyCode: 4 }).catch(() => {})}
                     >
                       Back (Esc)
                     </button>
                     <button
                       className="uni-secondary-btn"
                       style={{ padding: "8px 4px", fontSize: "11px" }}
-                      onClick={() => invoke("send_input_key", { key_code: 3 }).catch(() => {})}
+                      onClick={() => invoke("send_input_key", { keyCode: 3 }).catch(() => {})}
                     >
                       Home (H)
                     </button>
                     <button
                       className="uni-secondary-btn"
                       style={{ padding: "8px 4px", fontSize: "11px" }}
-                      onClick={() => invoke("send_input_key", { key_code: 187 }).catch(() => {})}
+                      onClick={() => invoke("send_input_key", { keyCode: 187 }).catch(() => {})}
                     >
                       Recents (Tab)
                     </button>
