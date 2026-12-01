@@ -1823,11 +1823,11 @@ export function GamingPage({
           if (m.kind === "tap" || m.kind === "customKey") {
             const actLower = m.action.toLowerCase();
             if (actLower.includes("back")) {
-              invoke("send_input_key", { key_code: 4 }).catch(() => {});
+              invoke("send_input_key", { keyCode: 4 }).catch(() => {});
             } else if (actLower.includes("home")) {
-              invoke("send_input_key", { key_code: 3 }).catch(() => {});
+              invoke("send_input_key", { keyCode: 3 }).catch(() => {});
             } else if (actLower.includes("recent") || actLower.includes("app switch")) {
-              invoke("send_input_key", { key_code: 187 }).catch(() => {});
+              invoke("send_input_key", { keyCode: 187 }).catch(() => {});
             } else {
               invoke("send_input_tap", { x: xNorm, y: yNorm }).catch(() => {});
             }
@@ -1853,7 +1853,7 @@ export function GamingPage({
             else if (dir === "Down") y2 = Math.min(0.95, y1 + rad);
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
-            invoke("send_input_swipe", { x1, y1, x2, y2, duration: 150 }).catch(() => {});
+            invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
           } else if (m.kind === "dpad") {
             const up = String(m.settings?.upKey ?? "W").toUpperCase();
             const down = String(m.settings?.downKey ?? "S").toUpperCase();
@@ -1866,7 +1866,7 @@ export function GamingPage({
             else if (normKey === down) y2 = Math.min(0.95, yNorm + step);
             else if (normKey === left) x2 = Math.max(0.05, xNorm - step);
             else if (normKey === right) x2 = Math.min(0.95, xNorm + step);
-            invoke("send_input_swipe", { x1: xNorm, y1: yNorm, x2, y2, duration: 100 }).catch(() => {});
+            invoke("send_input_swipe", { startX: xNorm, startY: yNorm, endX: x2, endY: y2, duration: 100 }).catch(() => {});
           }
         });
       }
@@ -3562,11 +3562,11 @@ function App() {
           if (m.kind === "tap" || m.kind === "customKey") {
             const actLower = m.action.toLowerCase();
             if (actLower.includes("back")) {
-              invoke("send_input_key", { key_code: 4 }).catch(() => {});
+              invoke("send_input_key", { keyCode: 4 }).catch(() => {});
             } else if (actLower.includes("home")) {
-              invoke("send_input_key", { key_code: 3 }).catch(() => {});
+              invoke("send_input_key", { keyCode: 3 }).catch(() => {});
             } else if (actLower.includes("recent") || actLower.includes("app switch")) {
-              invoke("send_input_key", { key_code: 187 }).catch(() => {});
+              invoke("send_input_key", { keyCode: 187 }).catch(() => {});
             } else {
               invoke("send_input_tap", { x: xNorm, y: yNorm }).catch(() => {});
             }
@@ -3592,7 +3592,7 @@ function App() {
             else if (dir === "Down") y2 = Math.min(0.95, y1 + rad);
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
-            invoke("send_input_swipe", { x1, y1, x2, y2, duration: 150 }).catch(() => {});
+            invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
           } else if (m.kind === "dpad") {
             const up = String(m.settings?.upKey ?? "W").toUpperCase();
             const down = String(m.settings?.downKey ?? "S").toUpperCase();
@@ -3605,7 +3605,7 @@ function App() {
             else if (normKey === down) y2 = Math.min(0.95, yNorm + step);
             else if (normKey === left) x2 = Math.max(0.05, xNorm - step);
             else if (normKey === right) x2 = Math.min(0.95, xNorm + step);
-            invoke("send_input_swipe", { x1: xNorm, y1: yNorm, x2, y2, duration: 100 }).catch(() => {});
+            invoke("send_input_swipe", { startX: xNorm, startY: yNorm, endX: x2, endY: y2, duration: 100 }).catch(() => {});
           }
         });
       }
