@@ -20,6 +20,7 @@ import {
   type RelativeNavDiagnostics,
 } from "./utils/relativeNavigation";
 import { type VideoRect } from "./utils/coordinates";
+import { JoystickController } from "./utils/joystickController";
 import { HudOverlayView } from "./components/HudInteractionEditor";
 import { type ControlProfile } from "./App";
 
@@ -70,6 +71,7 @@ export function GamingViewerWindow() {
   const relativeNav = relativeNavRef.current;
   const [relativeNavDiag, setRelativeNavDiag] = useState<RelativeNavDiagnostics>(() => relativeNav.getDiagnostics());
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageDragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
   useEffect(() => {
     return relativeNav.subscribe((diag) => {
@@ -165,7 +167,29 @@ export function GamingViewerWindow() {
   useEffect(() => {
     if (!activeProfile?.mappings) return;
 
+    const movementControllers = new Map<number, JoystickController>();
+    const movementGeometry = (m: ControlProfile["mappings"][number]) => ({
+      x: Math.max(0, Math.min(1, m.x / 100)),
+      y: Math.max(0, Math.min(1, m.y / 100)),
+      radius: Math.max(0.04, Math.min(0.18, (Number(m.settings?.radius) || 72) / 1000)),
+    });
+    const directionForKey = (m: ControlProfile["mappings"][number], key: string): string | null => {
+      const up = String(m.settings?.upKey ?? "W").toUpperCase();
+      const down = String(m.settings?.downKey ?? "S").toUpperCase();
+      const left = String(m.settings?.leftKey ?? "A").toUpperCase();
+      const right = String(m.settings?.rightKey ?? "D").toUpperCase();
+      if (key === up) return "W";
+      if (key === down) return "S";
+      if (key === left) return "A";
+      if (key === right) return "D";
+      return null;
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) {
+        e.preventDefault();
+        return;
+      }
       const activeEl = document.activeElement;
       if (
         activeEl instanceof HTMLInputElement ||
@@ -188,7 +212,7 @@ export function GamingViewerWindow() {
       const matched = activeProfile.mappings.filter((m) => {
         const mKey = m.key.toUpperCase();
         if (mKey === normKey || mKey === keyUpper) return true;
-        if (m.kind === "dpad") {
+        if (m.kind === "dpad" || m.kind === "joystick") {
           const up = String(m.settings?.upKey ?? "W").toUpperCase();
           const down = String(m.settings?.downKey ?? "S").toUpperCase();
           const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -240,19 +264,16 @@ export function GamingViewerWindow() {
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
             invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
-          } else if (m.kind === "dpad") {
-            const up = String(m.settings?.upKey ?? "W").toUpperCase();
-            const down = String(m.settings?.downKey ?? "S").toUpperCase();
-            const left = String(m.settings?.leftKey ?? "A").toUpperCase();
-            const right = String(m.settings?.rightKey ?? "D").toUpperCase();
-            const step = 0.08;
-            let x2 = xNorm;
-            let y2 = yNorm;
-            if (normKey === up) y2 = Math.max(0.05, yNorm - step);
-            else if (normKey === down) y2 = Math.min(0.95, yNorm + step);
-            else if (normKey === left) x2 = Math.max(0.05, xNorm - step);
-            else if (normKey === right) x2 = Math.min(0.95, xNorm + step);
-            invoke("send_input_swipe", { startX: xNorm, startY: yNorm, endX: x2, endY: y2, duration: 100 }).catch(() => {});
+          } else if (m.kind === "dpad" || m.kind === "joystick") {
+            const direction = directionForKey(m, normKey);
+            if (direction) {
+              let controller = movementControllers.get(m.id);
+              if (!controller) {
+                controller = new JoystickController();
+                movementControllers.set(m.id, controller);
+              }
+              controller.handleKeyDown(direction, movementGeometry(m));
+            }
           }
         });
       }
@@ -270,9 +291,19 @@ export function GamingViewerWindow() {
         keyUpper;
 
       setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
+      activeProfile.mappings.forEach((m) => {
+        if (m.kind !== "dpad" && m.kind !== "joystick") return;
+        const direction = directionForKey(m, normKey);
+        const controller = movementControllers.get(m.id);
+        if (direction && controller) controller.handleKeyUp(direction, movementGeometry(m));
+      });
     };
 
-    const handleClear = () => setPressedKeys([]);
+    const handleClear = () => {
+      movementControllers.forEach((controller) => controller.releaseAll());
+      movementControllers.clear();
+      setPressedKeys([]);
+    };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
@@ -283,32 +314,56 @@ export function GamingViewerWindow() {
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleClear);
       document.removeEventListener("visibilitychange", handleClear);
+      movementControllers.forEach((controller) => controller.destroy());
+      movementControllers.clear();
     };
   }, [activeProfile]);
 
-  // Stage pointer up handler: strictly physical left click (button 0)
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (
+      relativeNav.getState() !== "OFF" ||
+      (typeof document !== "undefined" && document.pointerLockElement !== null) ||
+      performance.now() - relativeNav.getLastTransitionTime() < 400
+    ) {
+      e.preventDefault();
+      return;
+    }
+    stageDragStartRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+  };
+
+  const handleStagePointerCancel = () => {
+    stageDragStartRef.current = null;
+  };
+
+  // A short left click becomes a tap; pointer movement becomes a normalized Android drag.
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
-    // CRITICAL (Phantom Touch Audit): Prevent synthetic pointerup/center taps during pointer lock and lock transitions
+    const dragStart = stageDragStartRef.current;
+    stageDragStartRef.current = null;
     if (relativeNav.getState() !== "OFF") return;
     if (typeof document !== "undefined" && document.pointerLockElement !== null) return;
     if (performance.now() - relativeNav.getLastTransitionTime() < 400) return;
     if (e.button !== 0) return;
+
     const rect = e.currentTarget.getBoundingClientRect();
     const physicalW = videoDims.width > 0 ? videoDims.width : (liveOrientation === "landscape" ? 2400 : 1080);
     const physicalH = videoDims.height > 0 ? videoDims.height : (liveOrientation === "landscape" ? 1080 : 2400);
     const videoW = videoDims.width > 0 ? videoDims.width : (liveOrientation === "landscape" ? 1920 : 1080);
     const videoH = videoDims.height > 0 ? videoDims.height : (liveOrientation === "landscape" ? 1080 : 1920);
 
+    if (dragStart && dragStart.pointerId === e.pointerId &&
+        Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) >= 8) {
+      await clickEngine.handleLeftDrag(
+        dragStart.x, dragStart.y, e.clientX, e.clientY, rect,
+        videoW, videoH, physicalW, physicalH, liveOrientation === "landscape", 300
+      );
+      return;
+    }
+
     await clickEngine.handleLeftClick(
-      e.clientX,
-      e.clientY,
-      rect,
-      videoW,
-      videoH,
-      physicalW,
-      physicalH,
-      liveOrientation === "landscape",
-      e.button
+      e.clientX, e.clientY, rect, videoW, videoH, physicalW, physicalH,
+      liveOrientation === "landscape", e.button
     );
   };
 
@@ -418,17 +473,9 @@ export function GamingViewerWindow() {
           height: "100%",
           cursor: relativeNavDiag.isLocked ? "none" : "crosshair",
         }}
-        onPointerDown={(e) => {
-          // Strictly isolated: mouse clicks NEVER activate, deactivate, or toggle Free Look (F1 only)
-          if (
-            relativeNav.getState() !== "OFF" ||
-            (typeof document !== "undefined" && document.pointerLockElement !== null) ||
-            performance.now() - relativeNav.getLastTransitionTime() < 400
-          ) {
-            e.preventDefault();
-          }
-        }}
+        onPointerDown={handleStagePointerDown}
         onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerCancel}
         onContextMenu={(e) => e.preventDefault()}
       >
         {/* Free Look Status Indicator (Designated Orange Reference Position) */}

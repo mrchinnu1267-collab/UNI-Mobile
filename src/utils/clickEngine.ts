@@ -229,6 +229,58 @@ export class ClickEngine {
     }
   }
 
+  /**
+   * Converts a physical mouse drag into a normalized Android swipe.
+   * Both endpoints must be inside the rendered video; letterbox areas are rejected.
+   */
+  public async handleLeftDrag(
+    startClientX: number,
+    startClientY: number,
+    endClientX: number,
+    endClientY: number,
+    containerRect: DOMRect | { left: number; top: number; width: number; height: number },
+    videoW: number,
+    videoH: number,
+    physicalWidth: number,
+    physicalHeight: number,
+    isLandscape: boolean,
+    duration: number = 300
+  ): Promise<{ handled: boolean; reason?: string }> {
+    if (!this.settings.mouseInputEnabled || !this.settings.leftClickEnabled) {
+      return { handled: false, reason: "mouse_drag_disabled" };
+    }
+
+    const start = mapClickToDevice(
+      startClientX, startClientY, containerRect, videoW, videoH,
+      this.settings.scaleMode, physicalWidth, physicalHeight, isLandscape
+    );
+    const end = mapClickToDevice(
+      endClientX, endClientY, containerRect, videoW, videoH,
+      this.settings.scaleMode, physicalWidth, physicalHeight, isLandscape
+    );
+
+    if (!start.isInside || !end.isInside) {
+      return { handled: false, reason: "drag_outside_video_bounds" };
+    }
+
+    if (Math.hypot(endClientX - startClientX, endClientY - startClientY) < 6) {
+      return { handled: false, reason: "movement_below_drag_threshold" };
+    }
+
+    try {
+      await invoke("send_input_drag", {
+        points: [
+          { x: start.normX, y: start.normY },
+          { x: end.normX, y: end.normY },
+        ],
+        duration: Math.max(20, Math.min(2000, Math.round(duration))),
+      });
+      return { handled: true };
+    } catch (err) {
+      return { handled: false, reason: typeof err === "string" ? err : String(err) };
+    }
+  }
+
   public resetLifecycle() {
     if (this.resetTimer !== null) {
       window.clearTimeout(this.resetTimer);
