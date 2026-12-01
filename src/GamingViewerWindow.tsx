@@ -264,19 +264,8 @@ export function GamingViewerWindow() {
             else if (dir === "Left") x2 = Math.max(0.05, x1 - rad);
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
             invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
-          } else if (m.kind === "dpad") {
-            const up = String(m.settings?.upKey ?? "W").toUpperCase();
-            const down = String(m.settings?.downKey ?? "S").toUpperCase();
-            const left = String(m.settings?.leftKey ?? "A").toUpperCase();
-            const right = String(m.settings?.rightKey ?? "D").toUpperCase();
-            const step = 0.08;
-            let x2 = xNorm;
-            let y2 = yNorm;
-            if (normKey === up) y2 = Math.max(0.05, yNorm - step);
-            else if (normKey === down) y2 = Math.min(0.95, yNorm + step);
-            else if (normKey === left) x2 = Math.max(0.05, xNorm - step);
-            else if (normKey === right) x2 = Math.min(0.95, xNorm + step);
-            invoke("send_input_swipe", { startX: xNorm, startY: yNorm, endX: x2, endY: y2, duration: 100 }).catch(() => {});
+          } else if (m.kind === "dpad" || m.kind === "joystick") {
+            getJoystickController(m).handleKeyDown(normKey, getJoystickGeometry(m));
           }
         });
       }
