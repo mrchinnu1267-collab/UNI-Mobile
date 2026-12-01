@@ -111,6 +111,7 @@ export function LiveMirrorCanvas({
   const isMouseDownRef = useRef(false);
   const downTimeRef = useRef(0);
   const downCoordsRef = useRef<{ x: number; y: number } | null>(null);
+  const lastCoordsRef = useRef<TouchCoordinateEvent | null>(null);
   const hasMovedRef = useRef(false);
   const isMirroringRef = useRef(isMirroring);
   isMirroringRef.current = isMirroring;
@@ -589,6 +590,7 @@ export function LiveMirrorCanvas({
     const coords = calculateNormalizedCoords(e);
     if (coords) {
       downCoordsRef.current = { x: coords.normX, y: coords.normY };
+      lastCoordsRef.current = coords;
       onPointerDown?.(coords, e.button);
     }
   };
@@ -596,6 +598,7 @@ export function LiveMirrorCanvas({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const coords = calculateNormalizedCoords(e);
     if (!coords) return;
+    lastCoordsRef.current = coords;
     if (isMouseDownRef.current && downCoordsRef.current) {
       const dx = Math.abs(coords.normX - downCoordsRef.current.x);
       const dy = Math.abs(coords.normY - downCoordsRef.current.y);
@@ -616,16 +619,18 @@ export function LiveMirrorCanvas({
     }
 
     const coords = calculateNormalizedCoords(e);
+    const releaseCoords = coords ?? lastCoordsRef.current;
     const duration = performance.now() - downTimeRef.current;
-    if (coords) {
-      onPointerUp?.(coords, 0);
-      const isSmallMove = !downCoordsRef.current || Math.hypot(coords.normX - downCoordsRef.current.x, coords.normY - downCoordsRef.current.y) < 0.025;
-      if ((!hasMovedRef.current || isSmallMove) && duration < 650) {
+    if (releaseCoords) {
+      onPointerUp?.(releaseCoords, 0);
+      const isSmallMove = !downCoordsRef.current || Math.hypot(releaseCoords.normX - downCoordsRef.current.x, releaseCoords.normY - downCoordsRef.current.y) < 0.025;
+      if ((!hasMovedRef.current || isSmallMove) && duration < 650 && coords) {
         onTap?.(coords, 0);
       }
     }
     isMouseDownRef.current = false;
     downCoordsRef.current = null;
+    lastCoordsRef.current = null;
     hasMovedRef.current = false;
   };
 
