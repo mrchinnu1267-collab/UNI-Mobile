@@ -585,6 +585,7 @@ export function LiveMirrorCanvas({
     // Only accept left click (button 0)
     if (e.button !== 0) return;
     isMouseDownRef.current = true;
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
     downTimeRef.current = performance.now();
     hasMovedRef.current = false;
     const coords = calculateNormalizedCoords(e);
@@ -609,9 +610,9 @@ export function LiveMirrorCanvas({
     onPointerMove?.(coords, isMouseDownRef.current);
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Only accept physical left click (button 0)
-    if (e.button !== 0) {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>, forceRelease = false) => {
+    // Only accept physical left click (button 0), except pointer cancellation must release.
+    if (e.button !== 0 && !forceRelease) {
       isMouseDownRef.current = false;
       downCoordsRef.current = null;
       hasMovedRef.current = false;
@@ -632,6 +633,9 @@ export function LiveMirrorCanvas({
     downCoordsRef.current = null;
     lastCoordsRef.current = null;
     hasMovedRef.current = false;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch (_) {}
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -659,7 +663,7 @@ export function LiveMirrorCanvas({
       onPointerDown={disableInput ? undefined : handlePointerDown}
       onPointerMove={disableInput ? undefined : handlePointerMove}
       onPointerUp={disableInput ? undefined : handlePointerUp}
-      onPointerCancel={disableInput ? undefined : handlePointerUp}
+      onPointerCancel={disableInput ? undefined : (e) => handlePointerUp(e, true)}
       onWheel={disableInput ? undefined : handleWheel}
       onContextMenu={(e) => e.preventDefault()}
     >
