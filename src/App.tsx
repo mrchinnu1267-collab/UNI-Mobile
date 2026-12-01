@@ -36,7 +36,7 @@ import {
   Square,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LiveMirrorCanvas } from "./LiveMirrorCanvas";
+import { LiveMirrorCanvas, type TouchCoordinateEvent } from "./LiveMirrorCanvas";
 import { ScreenViewerWindow } from "./ScreenViewerWindow";
 import { GamingViewerWindow } from "./GamingViewerWindow";
 import {
@@ -1399,6 +1399,41 @@ export function MirroringPage({
     }
   };
 
+  // Normal phone mode: mouse down/move/up becomes a continuous Android touch.
+  const handlePhonePointerDown = (coords: TouchCoordinateEvent, button: number) => {
+    if (button !== 0) return;
+    invoke("send_input_touch_down", { x: coords.normX, y: coords.normY }).catch((error) => {
+      console.warn("Android touch down failed:", error);
+    });
+  };
+
+  const handlePhonePointerMove = (coords: TouchCoordinateEvent, isDown: boolean) => {
+    if (!isDown) return;
+    invoke("send_input_touch_move", { x: coords.normX, y: coords.normY }).catch((error) => {
+      console.warn("Android touch move failed:", error);
+    });
+  };
+
+  const handlePhonePointerUp = (coords: TouchCoordinateEvent, button: number) => {
+    if (button !== 0) return;
+    invoke("send_input_touch_up", { x: coords.normX, y: coords.normY }).catch((error) => {
+      console.warn("Android touch up failed:", error);
+    });
+  };
+
+  const handlePhoneWheel = (deltaX: number, deltaY: number, coords: TouchCoordinateEvent) => {
+    const distance = 0.18;
+    const endX = Math.max(0.02, Math.min(0.98, coords.normX + Math.sign(deltaX) * distance));
+    const endY = Math.max(0.02, Math.min(0.98, coords.normY + Math.sign(deltaY) * distance));
+    invoke("send_input_swipe", {
+      startX: coords.normX,
+      startY: coords.normY,
+      endX,
+      endY,
+      duration: 180,
+    }).catch((error) => console.warn("Android wheel scroll failed:", error));
+  };
+
   return (
     <>
       {/* Fullscreen Scrcpy-Style Mirroring Overlay */}
@@ -1456,11 +1491,10 @@ export function MirroringPage({
             isMirroring={mirroringActive}
             scaleMode={scaleMode}
             style={{ width: "100%", height: "100%", borderRadius: 0 }}
-            onTap={(coords) => {
-              invoke("send_input_tap", { x: coords.normX, y: coords.normY, duration: 50 }).catch((err) => {
-                console.warn("Direct mirror click failed:", err);
-              });
-            }}
+            onPointerDown={handlePhonePointerDown}
+            onPointerMove={handlePhonePointerMove}
+            onPointerUp={handlePhonePointerUp}
+            onWheelScroll={handlePhoneWheel}
           />
         </div>
       )}
