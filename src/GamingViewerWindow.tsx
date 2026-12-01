@@ -71,6 +71,7 @@ export function GamingViewerWindow() {
   const relativeNav = relativeNavRef.current;
   const [relativeNavDiag, setRelativeNavDiag] = useState<RelativeNavDiagnostics>(() => relativeNav.getDiagnostics());
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageDragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
   useEffect(() => {
     return relativeNav.subscribe((diag) => {
@@ -318,29 +319,51 @@ export function GamingViewerWindow() {
     };
   }, [activeProfile]);
 
-  // Stage pointer up handler: strictly physical left click (button 0)
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (
+      relativeNav.getState() !== "OFF" ||
+      (typeof document !== "undefined" && document.pointerLockElement !== null) ||
+      performance.now() - relativeNav.getLastTransitionTime() < 400
+    ) {
+      e.preventDefault();
+      return;
+    }
+    stageDragStartRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+  };
+
+  const handleStagePointerCancel = () => {
+    stageDragStartRef.current = null;
+  };
+
+  // A short left click becomes a tap; pointer movement becomes a normalized Android drag.
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
-    // CRITICAL (Phantom Touch Audit): Prevent synthetic pointerup/center taps during pointer lock and lock transitions
+    const dragStart = stageDragStartRef.current;
+    stageDragStartRef.current = null;
     if (relativeNav.getState() !== "OFF") return;
     if (typeof document !== "undefined" && document.pointerLockElement !== null) return;
     if (performance.now() - relativeNav.getLastTransitionTime() < 400) return;
     if (e.button !== 0) return;
+
     const rect = e.currentTarget.getBoundingClientRect();
     const physicalW = videoDims.width > 0 ? videoDims.width : (liveOrientation === "landscape" ? 2400 : 1080);
     const physicalH = videoDims.height > 0 ? videoDims.height : (liveOrientation === "landscape" ? 1080 : 2400);
     const videoW = videoDims.width > 0 ? videoDims.width : (liveOrientation === "landscape" ? 1920 : 1080);
     const videoH = videoDims.height > 0 ? videoDims.height : (liveOrientation === "landscape" ? 1080 : 1920);
 
+    if (dragStart && dragStart.pointerId === e.pointerId &&
+        Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) >= 8) {
+      await clickEngine.handleLeftDrag(
+        dragStart.x, dragStart.y, e.clientX, e.clientY, rect,
+        videoW, videoH, physicalW, physicalH, liveOrientation === "landscape", 300
+      );
+      return;
+    }
+
     await clickEngine.handleLeftClick(
-      e.clientX,
-      e.clientY,
-      rect,
-      videoW,
-      videoH,
-      physicalW,
-      physicalH,
-      liveOrientation === "landscape",
-      e.button
+      e.clientX, e.clientY, rect, videoW, videoH, physicalW, physicalH,
+      liveOrientation === "landscape", e.button
     );
   };
 
@@ -450,17 +473,9 @@ export function GamingViewerWindow() {
           height: "100%",
           cursor: relativeNavDiag.isLocked ? "none" : "crosshair",
         }}
-        onPointerDown={(e) => {
-          // Strictly isolated: mouse clicks NEVER activate, deactivate, or toggle Free Look (F1 only)
-          if (
-            relativeNav.getState() !== "OFF" ||
-            (typeof document !== "undefined" && document.pointerLockElement !== null) ||
-            performance.now() - relativeNav.getLastTransitionTime() < 400
-          ) {
-            e.preventDefault();
-          }
-        }}
+        onPointerDown={handleStagePointerDown}
         onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerCancel}
         onContextMenu={(e) => e.preventDefault()}
       >
         {/* Free Look Status Indicator (Designated Orange Reference Position) */}
