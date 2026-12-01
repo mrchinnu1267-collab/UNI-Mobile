@@ -20,6 +20,7 @@ import {
   type RelativeNavDiagnostics,
 } from "./utils/relativeNavigation";
 import { type VideoRect } from "./utils/coordinates";
+import { JoystickController, type JoystickGeometry } from "./utils/joystickController";
 import { HudOverlayView } from "./components/HudInteractionEditor";
 import { type ControlProfile } from "./App";
 
@@ -165,6 +166,24 @@ export function GamingViewerWindow() {
   useEffect(() => {
     if (!activeProfile?.mappings) return;
 
+    const joystickControllers = new Map<number, JoystickController>();
+    const getJoystickController = (mapping: ControlProfile["mappings"][number]) => {
+      let controller = joystickControllers.get(mapping.id);
+      if (!controller) {
+        controller = new JoystickController();
+        joystickControllers.set(mapping.id, controller);
+      }
+      return controller;
+    };
+    const getJoystickGeometry = (mapping: ControlProfile["mappings"][number]): JoystickGeometry => ({
+      x: Math.max(0.01, Math.min(0.99, mapping.x / 100)),
+      y: Math.max(0.01, Math.min(0.99, mapping.y / 100)),
+      radius: Math.max(0.03, Math.min(0.22,
+        ((Number(mapping.size) || 80) / 1000) *
+        ((Number(mapping.settings?.radius) || 72) / 72)
+      )),
+    });
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
       if (
@@ -175,6 +194,7 @@ export function GamingViewerWindow() {
         return;
       }
 
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -183,12 +203,16 @@ export function GamingViewerWindow() {
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
       const matched = activeProfile.mappings.filter((m) => {
         const mKey = m.key.toUpperCase();
         if (mKey === normKey || mKey === keyUpper) return true;
-        if (m.kind === "dpad") {
+        if (m.kind === "dpad" || m.kind === "joystick") {
           const up = String(m.settings?.upKey ?? "W").toUpperCase();
           const down = String(m.settings?.downKey ?? "S").toUpperCase();
           const left = String(m.settings?.leftKey ?? "A").toUpperCase();
@@ -259,6 +283,7 @@ export function GamingViewerWindow() {
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const keyUpper = e.key.toUpperCase();
       const normKey =
         e.code === "Space" ? "SPACE" :
@@ -267,12 +292,24 @@ export function GamingViewerWindow() {
         e.code === "Enter" ? "ENTER" :
         e.code === "Backspace" ? "BACKSPACE" :
         e.code.startsWith("Shift") ? "SHIFT" :
+        e.code === "ArrowUp" ? "UP" :
+        e.code === "ArrowDown" ? "DOWN" :
+        e.code === "ArrowLeft" ? "LEFT" :
+        e.code === "ArrowRight" ? "RIGHT" :
         keyUpper;
 
+      activeProfile.mappings.forEach((mapping) => {
+        if (mapping.kind === "dpad" || mapping.kind === "joystick") {
+          joystickControllers.get(mapping.id)?.handleKeyUp(normKey, getJoystickGeometry(mapping));
+        }
+      });
       setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
     };
 
-    const handleClear = () => setPressedKeys([]);
+    const handleClear = () => {
+      joystickControllers.forEach((controller) => controller.releaseAll());
+      setPressedKeys([]);
+    };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
@@ -283,6 +320,8 @@ export function GamingViewerWindow() {
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleClear);
       document.removeEventListener("visibilitychange", handleClear);
+      joystickControllers.forEach((controller) => controller.destroy());
+      joystickControllers.clear();
     };
   }, [activeProfile]);
 
