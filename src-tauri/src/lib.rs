@@ -56,6 +56,7 @@ pub fn run() {
             android_devices::launch_android_app,
             android_devices::list_shared_storage_files,
             android_devices::download_shared_storage_file,
+            android_devices::send_input_text,
             video_receiver::start_video_stream,
             video_receiver::start_usb_screen_capture,
             video_receiver::stop_video_stream,
