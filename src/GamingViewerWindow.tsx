@@ -183,6 +183,18 @@ export function GamingViewerWindow() {
         ((Number(mapping.settings?.radius) || 72) / 72)
       )),
     });
+    const getJoystickDirection = (mapping: ControlProfile["mappings"][number], key: string) => {
+      const settings = mapping.settings ?? {};
+      const up = String(settings.upKey ?? "W").toUpperCase();
+      const down = String(settings.downKey ?? "S").toUpperCase();
+      const left = String(settings.leftKey ?? "A").toUpperCase();
+      const right = String(settings.rightKey ?? "D").toUpperCase();
+      if (key === up) return "W";
+      if (key === down) return "S";
+      if (key === left) return "A";
+      if (key === right) return "D";
+      return key;
+    };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
@@ -265,7 +277,7 @@ export function GamingViewerWindow() {
             else if (dir === "Right") x2 = Math.min(0.95, x1 + rad);
             invoke("send_input_swipe", { startX: x1, startY: y1, endX: x2, endY: y2, duration: 150 }).catch(() => {});
           } else if (m.kind === "dpad" || m.kind === "joystick") {
-            getJoystickController(m).handleKeyDown(normKey, getJoystickGeometry(m));
+            getJoystickController(m).handleKeyDown(getJoystickDirection(m, normKey), getJoystickGeometry(m));
           }
         });
       }
@@ -289,7 +301,7 @@ export function GamingViewerWindow() {
 
       activeProfile.mappings.forEach((mapping) => {
         if (mapping.kind === "dpad" || mapping.kind === "joystick") {
-          joystickControllers.get(mapping.id)?.handleKeyUp(normKey, getJoystickGeometry(mapping));
+          joystickControllers.get(mapping.id)?.handleKeyUp(getJoystickDirection(mapping, normKey), getJoystickGeometry(mapping));
         }
       });
       setPressedKeys((prev) => prev.filter((k) => k !== normKey && k !== keyUpper));
