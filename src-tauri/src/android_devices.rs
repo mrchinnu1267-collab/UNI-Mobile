@@ -1513,19 +1513,23 @@ fn dispatch_adb_input_fallback(json_str: &str) -> Result<InputAckResponse, Strin
             }
         }
         "input_drag" => {
-            if let Some(pts) = parsed.get("points").and_then(|p| p.as_array()) {
-                if let Some(first) = pts.first() {
-                    let x = get_required_coord(first, &["x", "norm_x"])?.clamp(0.0, 1.0);
-                    let y = get_required_coord(first, &["y", "norm_y"])?.clamp(0.0, 1.0);
-                    let px = (x * max_w).round() as i32;
-                    let py = (y * max_h).round() as i32;
-                    Some(format!("input tap {} {}", px, py))
-                } else {
-                    return Err("Empty points array in input_drag".to_string());
-                }
-            } else {
-                return Err("Missing points array in input_drag".to_string());
+            let points = parsed.get("points").and_then(|p| p.as_array())
+                .ok_or_else(|| "Missing points array in input_drag".to_string())?;
+            if points.len() < 2 {
+                return Err("input_drag requires at least two points".to_string());
             }
+            let first = points.first().expect("length checked");
+            let last = points.last().expect("length checked");
+            let start_x = get_required_coord(first, &["x", "norm_x"])?.clamp(0.0, 1.0);
+            let start_y = get_required_coord(first, &["y", "norm_y"])?.clamp(0.0, 1.0);
+            let end_x = get_required_coord(last, &["x", "norm_x"])?.clamp(0.0, 1.0);
+            let end_y = get_required_coord(last, &["y", "norm_y"])?.clamp(0.0, 1.0);
+            let sx = (start_x * max_w).round() as i32;
+            let sy = (start_y * max_h).round() as i32;
+            let ex = (end_x * max_w).round() as i32;
+            let ey = (end_y * max_h).round() as i32;
+            let dur = parsed.get("duration").and_then(|v| v.as_u64()).unwrap_or(300).clamp(20, 2000);
+            Some(format!("input swipe {} {} {} {} {}", sx, sy, ex, ey, dur))
         }
         "input_zoom" => {
             let zoom_in = parsed.get("zoomIn").and_then(|v| v.as_bool()).unwrap_or(true);
