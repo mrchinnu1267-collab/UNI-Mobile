@@ -1634,7 +1634,8 @@ export function GamingPage({
   const [orientation, setOrientation] = useState<"Portrait" | "Landscape">(activeProfile.orientation || "Portrait");
   const [videoRect, setVideoRect] = useState<VideoRect>({ left: 0, top: 0, width: 0, height: 0 });
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
-  const [pressedKeys, setPressedKeys] = useState<string[]>([]);
+  const [pressedKeys] = useState<string[]>([]);
+  const stageDragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
   // Mappings & Undo / Redo History Stack
   const [mappings, setMappings] = useState<KeyMapping[]>(activeProfile.mappings);
@@ -1775,16 +1776,27 @@ export function GamingPage({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [gamingFullscreen, fullscreenPanelOpen]);
 
+  // Capture pointer origin for drag gestures in the embedded GamingPage stage.
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (editMode || e.button !== 0) return;
+    if (typeof document !== "undefined" && document.pointerLockElement !== null) {
+      e.preventDefault();
+      return;
+    }
+    stageDragStartRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+  };
+
+  const handleStagePointerCancel = () => {
+    stageDragStartRef.current = null;
+  };
+
   // A short left click becomes a tap; a longer pointer movement becomes an Android drag.
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
     const dragStart = stageDragStartRef.current;
     stageDragStartRef.current = null;
     if (editMode || e.button !== 0) return;
-    if (
-      relativeNav.getState() !== "OFF" ||
-      (typeof document !== "undefined" && document.pointerLockElement !== null) ||
-      performance.now() - relativeNav.getLastTransitionTime() < 400
-    ) return;
+    if (typeof document !== "undefined" && document.pointerLockElement !== null) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const physicalW = streamDims.width > 0 ? streamDims.width : (liveOrientation === "landscape" ? 2400 : 1080);
