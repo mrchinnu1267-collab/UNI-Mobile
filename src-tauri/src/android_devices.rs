@@ -1399,6 +1399,31 @@ fn get_required_coord(val: &serde_json::Value, keys: &[&str]) -> Result<f64, Str
     Err(format!("Missing or invalid numeric coordinate field (expected one of: {:?})", keys))
 }
 
+fn build_adb_drag_command(
+    points: &[serde_json::Value],
+    max_w: f64,
+    max_h: f64,
+    duration_ms: u64,
+) -> Result<String, String> {
+    if points.len() < 2 {
+        return Err("input_drag requires at least two points".to_string());
+    }
+    let first = points.first().expect("length checked");
+    let last = points.last().expect("length checked");
+    let width = max_w.max(1.0);
+    let height = max_h.max(1.0);
+    let start_x = get_required_coord(first, &["x", "norm_x"])?.clamp(0.0, 1.0);
+    let start_y = get_required_coord(first, &["y", "norm_y"])?.clamp(0.0, 1.0);
+    let end_x = get_required_coord(last, &["x", "norm_x"])?.clamp(0.0, 1.0);
+    let end_y = get_required_coord(last, &["y", "norm_y"])?.clamp(0.0, 1.0);
+    let sx = ((start_x * width).round() as i32).clamp(0, width as i32 - 1);
+    let sy = ((start_y * height).round() as i32).clamp(0, height as i32 - 1);
+    let ex = ((end_x * width).round() as i32).clamp(0, width as i32 - 1);
+    let ey = ((end_y * height).round() as i32).clamp(0, height as i32 - 1);
+    let duration = duration_ms.clamp(20, 2000);
+    Ok(format!("input swipe {} {} {} {} {}", sx, sy, ex, ey, duration))
+}
+
 fn dispatch_adb_input_fallback(json_str: &str) -> Result<InputAckResponse, String> {
     let adb = find_adb().ok_or_else(|| "ADB executable not found for input injection".to_string())?;
     let parsed: serde_json::Value = serde_json::from_str(json_str)
@@ -1515,21 +1540,8 @@ fn dispatch_adb_input_fallback(json_str: &str) -> Result<InputAckResponse, Strin
         "input_drag" => {
             let points = parsed.get("points").and_then(|p| p.as_array())
                 .ok_or_else(|| "Missing points array in input_drag".to_string())?;
-            if points.len() < 2 {
-                return Err("input_drag requires at least two points".to_string());
-            }
-            let first = points.first().expect("length checked");
-            let last = points.last().expect("length checked");
-            let start_x = get_required_coord(first, &["x", "norm_x"])?.clamp(0.0, 1.0);
-            let start_y = get_required_coord(first, &["y", "norm_y"])?.clamp(0.0, 1.0);
-            let end_x = get_required_coord(last, &["x", "norm_x"])?.clamp(0.0, 1.0);
-            let end_y = get_required_coord(last, &["y", "norm_y"])?.clamp(0.0, 1.0);
-            let sx = (start_x * max_w).round() as i32;
-            let sy = (start_y * max_h).round() as i32;
-            let ex = (end_x * max_w).round() as i32;
-            let ey = (end_y * max_h).round() as i32;
-            let dur = parsed.get("duration").and_then(|v| v.as_u64()).unwrap_or(300).clamp(20, 2000);
-            Some(format!("input swipe {} {} {} {} {}", sx, sy, ex, ey, dur))
+            let duration = parsed.get("duration").and_then(|v| v.as_u64()).unwrap_or(300);
+            Some(build_adb_drag_command(points, max_w, max_h, duration)?)
         }
         "input_zoom" => {
             let zoom_in = parsed.get("zoomIn").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1940,6 +1952,23 @@ pub fn install_apk_file(apk_path: String, serial: Option<String>) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_adb_drag_uses_first_and_last_points_as_swipe() {
+        let points = vec![
+            serde_json::json!({"x": 0.1, "y": 0.2}),
+            serde_json::json!({"x": 0.5, "y": 0.5}),
+            serde_json::json!({"x": 0.9, "y": 0.8}),
+        ];
+        let command = build_adb_drag_command(&points, 1000.0, 2000.0, 300).unwrap();
+        assert_eq!(command, "input swipe 100 400 900 1600 300");
+    }
+
+    #[test]
+    fn test_adb_drag_rejects_single_point() {
+        let points = vec![serde_json::json!({"x": 0.5, "y": 0.5})];
+        assert!(build_adb_drag_command(&points, 1000.0, 2000.0, 300).is_err());
+    }
 
     #[test]
     fn test_find_adb_finds_file() {
