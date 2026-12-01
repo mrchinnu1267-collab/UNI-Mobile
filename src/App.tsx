@@ -44,7 +44,8 @@ import {
   type ClickDiagnostics,
   type InteractionSettings,
 } from "./utils/clickEngine";
-import { type VideoRect } from "./utils/coordinates";
+import { calculateVideoRect, isPointInsideVideo, type VideoRect } from "./utils/coordinates";
+import { MouseTouchController, type NormalizedTouchPoint } from "./utils/mouseTouchController";
 import { JoystickController, type JoystickGeometry } from "./utils/joystickController";
 import {
   HudOverlayView,
@@ -3050,6 +3051,19 @@ function App() {
 
   const [devices, setDevices] = useState<AndroidDevice[]>([]);
   const [activeTab, setActiveTab] = useState<string>("mirror");
+  const [controlMode, setControlMode] = useState<"normal" | "gaming">(() => {
+    try {
+      return window.localStorage.getItem("uni-mobile-control-mode") === "gaming" ? "gaming" : "normal";
+    } catch {
+      return "normal";
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("uni-mobile-control-mode", controlMode);
+    } catch {}
+  }, [controlMode]);
 
   // Dockable Toolbar State (Zone C)
   const [toolbarOpen, setToolbarOpen] = useState<boolean>(() => {
@@ -3096,6 +3110,13 @@ function App() {
     });
   }
   const clickEngine = clickEngineRef.current;
+
+  const mouseTouchRef = useRef<MouseTouchController | null>(null);
+  if (!mouseTouchRef.current) {
+    mouseTouchRef.current = new MouseTouchController();
+  }
+  const mouseTouch = mouseTouchRef.current;
+  const normalKeyboardQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const [settings, setSettings] = useState<InteractionSettings>(() => clickEngine.getSettings());
   const [diagnostics, setDiagnostics] = useState<ClickDiagnostics>(() => clickEngine.getDiagnostics());
@@ -3628,8 +3649,70 @@ function App() {
     }
   }, [activeProfile, orientation, overlayOpacity, overlaysVisible]);
 
-  // Stage pointer handler - strictly left-click single tap in Use Mode
+  const getStageTouchPoint = (
+    clientX: number,
+    clientY: number,
+    stage: HTMLElement,
+  ): NormalizedTouchPoint | null => {
+    const rect = stage.getBoundingClientRect();
+    const videoW = streamDims.width > 0 ? streamDims.width : (liveOrientation === "landscape" ? 1920 : 1080);
+    const videoH = streamDims.height > 0 ? streamDims.height : (liveOrientation === "landscape" ? 1080 : 1920);
+    const rendered = calculateVideoRect(rect.width, rect.height, videoW, videoH, settings.scaleMode);
+    const relativeX = clientX - rect.left;
+    const relativeY = clientY - rect.top;
+    if (!isPointInsideVideo(relativeX, relativeY, rect.width, rect.height, rendered, settings.scaleMode)) {
+      return null;
+    }
+    return {
+      x: Math.max(0, Math.min(1, (relativeX - rendered.left) / Math.max(1, rendered.width))),
+      y: Math.max(0, Math.min(1, (relativeY - rendered.top) / Math.max(1, rendered.height))),
+    };
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (editMode || controlMode !== "normal" || e.button !== 0 || e.isPrimary === false) return;
+    if (
+      relativeNav.getState() !== "OFF" ||
+      (typeof document !== "undefined" && document.pointerLockElement !== null) ||
+      performance.now() - relativeNav.getLastTransitionTime() < 400
+    ) {
+      e.preventDefault();
+      return;
+    }
+    const point = getStageTouchPoint(e.clientX, e.clientY, e.currentTarget);
+    if (!point) return;
+    mouseTouch.begin(e.pointerId, e.clientX, e.clientY, point);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (controlMode !== "normal" || editMode) return;
+    const point = getStageTouchPoint(e.clientX, e.clientY, e.currentTarget);
+    if (point) mouseTouch.move(e.pointerId, e.clientX, e.clientY, point);
+  };
+
+  const handleStagePointerCancel = (_e: React.PointerEvent<HTMLDivElement>) => {
+    if (controlMode === "normal") void mouseTouch.cancel();
+  };
+
+  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (controlMode !== "normal" || editMode) return;
+    const point = getStageTouchPoint(e.clientX, e.clientY, e.currentTarget);
+    if (!point) return;
+    e.preventDefault();
+    void mouseTouch.scroll(point, e.deltaX, e.deltaY);
+  };
+
+  // A short left click remains a tap; a held movement becomes a drag.
   const handleStagePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
+    const point = getStageTouchPoint(e.clientX, e.clientY, e.currentTarget);
+    const wasDrag = controlMode === "normal"
+      ? await mouseTouch.end(e.pointerId, point ?? undefined)
+      : false;
+    if (wasDrag) return;
+
     if (editMode) return;
     // CRITICAL (Phantom Touch Audit): Prevent synthetic pointerup/center taps during pointer lock and lock transitions
     if (relativeNav.getState() !== "OFF") return;
@@ -3655,6 +3738,15 @@ function App() {
     );
   };
 
+  useEffect(() => {
+    if (controlMode !== "normal" || editMode || activeTab === "home") {
+      void mouseTouch.cancel();
+    }
+    return () => {
+      void mouseTouch.cancel();
+    };
+  }, [controlMode, editMode, activeTab, mouseTouch]);
+
   // Fullscreen Stage pointer down - strictly isolated:
   // Mouse clicks NEVER activate, deactivate, or toggle Free Look (F1 only)
   const handleFullscreenStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -3669,9 +3761,9 @@ function App() {
     }
   };
 
-  // Keyboard shortcut listener for Use Mode
+  // BlueStacks-style key mapping is active only in Gaming mode.
   useEffect(() => {
-    if (editMode || activeTab === "home") return;
+    if (editMode || activeTab === "home" || controlMode !== "gaming") return;
 
     const joystickControllers = new Map<number, JoystickController>();
     const getJoystickController = (mapping: KeyMapping) => {
@@ -3817,7 +3909,63 @@ function App() {
       window.removeEventListener("blur", handleClear);
       document.removeEventListener("visibilitychange", handleClear);
     };
-  }, [editMode, activeTab, mappings]);
+  }, [editMode, activeTab, mappings, controlMode]);
+
+  // Normal Phone mode: send standard laptop typing/navigation keys to Android.
+  useEffect(() => {
+    if (controlMode !== "normal" || activeTab === "home" || !selectedDevice) return;
+
+    const specialKeyCodes: Record<string, number> = {
+      Enter: 66,
+      Backspace: 67,
+      Tab: 61,
+      Escape: 111,
+      ArrowUp: 19,
+      ArrowDown: 20,
+      ArrowLeft: 21,
+      ArrowRight: 22,
+      Delete: 112,
+      Home: 122,
+      End: 123,
+      PageUp: 92,
+      PageDown: 93,
+    };
+
+    const handleNormalKeyDown = (event: KeyboardEvent) => {
+      const activeElement = document.activeElement;
+      if (
+        activeElement instanceof HTMLInputElement ||
+        activeElement instanceof HTMLTextAreaElement ||
+        (activeElement instanceof HTMLElement && activeElement.isContentEditable) ||
+        event.ctrlKey || event.altKey || event.metaKey
+      ) {
+        return;
+      }
+
+      if (event.key.length === 1 && /^[A-Za-z0-9 ]$/.test(event.key)) {
+        event.preventDefault();
+        const text = event.key;
+        const serial = selectedDevice.serial;
+        const next = normalKeyboardQueueRef.current
+          .catch(() => undefined)
+          .then(() => invoke("send_input_text", { text, serial }).then(() => undefined));
+        normalKeyboardQueueRef.current = next.catch((error: unknown) => {
+          console.warn("Could not send text to Android:", error);
+        });
+        return;
+      }
+
+      const keyCode = specialKeyCodes[event.key];
+      if (keyCode === undefined || event.repeat) return;
+      event.preventDefault();
+      invoke("send_input_key", { keyCode }).catch((error) => {
+        console.warn("Could not send Android navigation key:", error);
+      });
+    };
+
+    window.addEventListener("keydown", handleNormalKeyDown);
+    return () => window.removeEventListener("keydown", handleNormalKeyDown);
+  }, [controlMode, activeTab, selectedDevice?.serial]);
 
   const handleAddTool = (tool: HudTool) => {
     const newId = Math.max(0, ...mappings.map((m) => m.id)) + 1;
@@ -4153,6 +4301,13 @@ function App() {
               {/* Floating Quick Action Bar */}
               <div className="uni-viewport-quickbar">
                 <button
+                  className={`uni-quickbar-btn ${controlMode === "gaming" ? "active" : ""}`}
+                  onClick={() => setControlMode((mode) => mode === "normal" ? "gaming" : "normal")}
+                  title={controlMode === "normal" ? "Switch to BlueStacks-style Gaming controls" : "Switch to normal phone mouse and keyboard controls"}
+                >
+                  {controlMode === "normal" ? "Normal Phone Mode" : "Gaming Mode"}
+                </button>
+                <button
                   className="uni-quickbar-btn"
                   onClick={() =>
                     updateSetting(
@@ -4189,8 +4344,13 @@ function App() {
                 className="uni-viewport-stage"
                 style={{
                   cursor: editMode ? "default" : settings.mouseInputEnabled ? "crosshair" : "default",
+                  touchAction: "none",
                 }}
+                onPointerDown={handleStagePointerDown}
+                onPointerMove={handleStagePointerMove}
                 onPointerUp={handleStagePointerUp}
+                onPointerCancel={handleStagePointerCancel}
+                onWheel={handleStageWheel}
                 onContextMenu={(e) => e.preventDefault()}
               >
                 <LiveMirrorCanvas
@@ -4412,8 +4572,14 @@ function App() {
                   justifyContent: "center",
                   cursor: relativeNavDiag.isLocked ? "none" : (editMode ? "default" : settings.mouseInputEnabled ? "crosshair" : "default"),
                 }}
-                onPointerDown={handleFullscreenStagePointerDown}
+                onPointerDown={(e) => {
+                  handleFullscreenStagePointerDown(e);
+                  if (!e.defaultPrevented) handleStagePointerDown(e);
+                }}
+                onPointerMove={handleStagePointerMove}
                 onPointerUp={handleStagePointerUp}
+                onPointerCancel={handleStagePointerCancel}
+                onWheel={handleStageWheel}
                 onContextMenu={(e) => e.preventDefault()}
               >
                 {/* Free Look Status Indicator (Designated Orange Reference Position) */}
