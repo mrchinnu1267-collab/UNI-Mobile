@@ -1341,6 +1341,43 @@ export function MirroringPage({
   const { showAlert } = useDialog();
 
   useEffect(() => {
+    if (!selectedDevice) return;
+    const handlePhoneKeyboard = (e: KeyboardEvent) => {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        (active instanceof HTMLElement && active.isContentEditable) ||
+        e.ctrlKey || e.metaKey || e.altKey
+      ) return;
+
+      const androidKeyCodes: Record<string, number> = {
+        Enter: 66, Backspace: 67, Tab: 61, Escape: 4,
+        ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22,
+        " ": 62, Delete: 112, Home: 122, End: 123,
+        PageUp: 92, PageDown: 93,
+      };
+      const keyCode = androidKeyCodes[e.key];
+      if (keyCode !== undefined) {
+        e.preventDefault();
+        invoke("send_input_key", { keyCode, serial: selectedDevice.serial }).catch((error) => {
+          console.warn("Android keyboard command failed:", error);
+        });
+        return;
+      }
+
+      if (e.key.length === 1 && /^[a-zA-Z0-9 ]$/.test(e.key)) {
+        e.preventDefault();
+        invoke("send_input_text", { text: e.key, serial: selectedDevice.serial }).catch((error) => {
+          console.warn("Android text input failed:", error);
+        });
+      }
+    };
+    window.addEventListener("keydown", handlePhoneKeyboard);
+    return () => window.removeEventListener("keydown", handlePhoneKeyboard);
+  }, [selectedDevice?.serial]);
+
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "F11") {
         e.preventDefault();
